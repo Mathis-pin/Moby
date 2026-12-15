@@ -1,27 +1,66 @@
-# Moby
+<p align="center">
+  <img src="moby.png" width="96" alt="Moby">
+</p>
 
-Ta boîte à outils, sur ton ordinateur : télécharger, convertir, améliorer.
+<h1 align="center">Moby</h1>
 
-- **Télécharger** : YouTube, Instagram, TikTok, X, Vimeo, SoundCloud… en qualité maximale (vidéo, audio, films), recherche de vidéos et de chaînes, historique.
-- **Convertir** : vidéo, audio, image et PDF (MP4, MOV ProRes, MKV, WebM, GIF, MP3, WAV, FLAC, JPG, PNG, WebP, ICO, PDF…).
-- **Upscaling IA** : Real-ESRGAN (Nomos, UltraSharp…) et SeedVR2, avec aperçu avant/après et finition en direct.
-- **Tâches** : temps restant, pause, reprise plus tard (même un autre jour), ressources utilisées en temps réel.
-- **Bibliothèque** : les moteurs et modèles d'IA s'installent à la demande, l'appli reste légère.
+<p align="center"><b>Ta boîte à outils, sur ton ordinateur.</b><br>
+Télécharger, convertir, améliorer avec l'IA : plus de 40 outils dans une seule appli, sans compte, sans abonnement, sans envoyer tes fichiers sur Internet.</p>
 
-D'autres outils arrivent version après version (sous-titres, transcription, PDF, archives, détourage…).
+<p align="center">
+  <a href="https://github.com/Mathis-pin/Moby/releases/latest"><b>⬇ Télécharger pour Windows ou Mac</b></a>
+</p>
+
+![Accueil de Moby](docs/accueil.png)
+
+## Ce que fait Moby
+
+| | |
+|---|---|
+| **Télécharger** | YouTube, Instagram, TikTok, X, Vimeo, SoundCloud… en qualité maximale (vidéo, audio, films), recherche de vidéos et de chaînes, historique. |
+| **Convertir** | Vidéo, audio, image et PDF (MP4, MOV ProRes, MKV, WebM, GIF, MP3, WAV, FLAC, JPG, PNG, WebP, ICO…), sous-titres, polices, modèles 3D, image → SVG pour la découpe. |
+| **Vidéo** | Upscaling IA jusqu'en 4K (Real-ESRGAN, SeedVR2) avec aperçu avant/après, couper et assembler, compresser à une taille précise, sous-titres (intégrés ou incrustés), transcription automatique avec éditeur, recadrage vertical qui suit le visage, 60 images/s, stabilisation, enregistrement de l'écran. |
+| **Audio** | Séparer la voix et la musique, débruiter, normaliser le volume (YouTube, podcast, télé), couper les silences, BPM et tonalité, tags et pochette. |
+| **Image** | Détourage au cheveu près, photo produit, gomme magique, agrandissement IA, compression, traitement par lots avec filigrane, texte d'une image (OCR), suppression des infos cachées (GPS). |
+| **Documents et PDF** | Fusionner, diviser, garder ou tourner des pages, compresser, protéger par mot de passe, lire un scan. |
+| **Fichiers** | Archives ZIP et 7z avec mot de passe, polices, doublons, renommage en lot, rangement automatique d'un dossier, empreintes SHA-256. |
+| **3D** | Convertir (STL, 3MF, OBJ, PLY, GLB), réparer, simplifier, mesurer (dimensions, poids, longueur de filament). |
+| **Utilitaires** | QR codes, capture d'écran avec floutage automatique des infos sensibles, pipette (HEX, RGB, HSL, CMJN), dossiers surveillés, veille ou arrêt du PC à la fin des tâches. |
+
+## Des tâches qu'on garde en main
+
+Chaque tâche affiche son temps restant. On peut la mettre en pause, la reprendre plus tard (même un autre jour) ou l'annuler. Une petite icône montre en direct ce qu'elle consomme : processeur, mémoire, disque, carte graphique.
+
+![Tâches et ressources en temps réel](docs/taches.png)
+
+## Voir le résultat tout de suite
+
+Pour les images, un curseur avant / après montre le résultat sans ouvrir le fichier.
+
+![Détourage avec comparaison avant / après](docs/detourage.png)
+
+| Thème sombre | Outils par famille |
+|---|---|
+| ![Thème sombre](docs/accueil-sombre.png) | ![Outils d'image](docs/image.png) |
+
+![Sous-titres incrustés, thème sombre](docs/sous-titres-sombre.png)
 
 ## Installer
 
-Va dans l'onglet [Releases](https://github.com/Mathis-pin/Moby/releases/latest) :
+1. Va dans [Releases](https://github.com/Mathis-pin/Moby/releases/latest).
+2. **Windows** : télécharge `Moby-windows.exe` et range-le dans le dossier de ton choix (ses composants vont dans un dossier `Dependances` à côté).
+   **Mac (puce Apple)** : télécharge `Moby-mac.zip`, décompresse, glisse `Moby.app` dans Applications. Au premier lancement : clic droit → Ouvrir (l'appli n'est pas signée par Apple).
+3. Au premier lancement, Moby installe FFmpeg et yt-dlp (une minute environ).
 
-- **Windows** : `Moby-windows.exe`, à placer dans le dossier de ton choix (ses données vont dans un dossier `Dependances` à côté).
-- **Mac (puce Apple)** : `Moby-mac.zip`, décompresse et glisse `Moby.app` dans Applications. Au premier lancement : clic droit → Ouvrir (l'appli n'est pas signée par Apple).
+**Léger** : l'appli fait environ 125 Mo. Les modèles d'IA (de 1 Mo à 3 Go) ne sont pas inclus : ils s'installent en un clic depuis la Bibliothèque, seulement pour les outils dont tu te sers.
 
-Moby vérifie à chaque démarrage, puis toutes les 3 heures, s'il existe une nouvelle version, et se met à jour en un clic (avec vérification de l'empreinte SHA-256 du fichier).
+**Toujours à jour** : Moby vérifie à chaque démarrage, puis toutes les 3 heures, s'il existe une nouvelle version, et se met à jour en un clic (le fichier est vérifié par son empreinte SHA-256 avant d'être installé).
 
-## Sécurité
+## Confidentialité et sécurité
 
-L'interface est une page HTML chargée en mémoire, sans serveur et sans accès réseau (Content-Security-Policy stricte). Elle n'appelle que les fonctions listées dans `moby.py` (`API`), qui vérifient tout ce qu'elles reçoivent.
+- Tout se passe sur ton ordinateur : tes fichiers ne sont envoyés nulle part.
+- L'interface est une page chargée en mémoire, sans accès à Internet (politique de sécurité stricte). Elle ne peut appeler que les fonctions listées dans `moby.py`, qui vérifient tout ce qu'elles reçoivent.
+- Moby ne modifie et ne supprime jamais tes originaux : chaque résultat est un nouveau fichier.
 
 ## Développement
 
@@ -30,7 +69,17 @@ python -m pip install -r requirements.txt
 python moby.py
 ```
 
-`outils.py` contient le moteur (téléchargement, conversion, upscaling, mises à jour de yt-dlp et FFmpeg), `moby.py` le cœur de l'appli et le pont vers l'interface (`ui/`).
-Publier une version : changer `APP_VERSION` dans `outils.py`, puis créer un tag `vX.Y.Z` : GitHub compile Windows et Mac et publie la release.
+| Fichier | Rôle |
+|---|---|
+| `moby.py` | cœur de l'appli, tâches, pont sécurisé vers l'interface |
+| `outils.py` | téléchargement, conversion, upscaling, mises à jour de yt-dlp et FFmpeg |
+| `tools.py` | outils sans IA (vidéo, audio, image, PDF, fichiers, 3D, QR) |
+| `ia.py` | outils d'IA et gestion des modèles |
+| `petits.py` | OCR, capture, pipette, enregistrement, dossiers surveillés |
+| `ui/` | interface (HTML, CSS, JavaScript) |
 
-Police Inter (SIL Open Font License).
+Publier une version : changer `APP_VERSION` dans `outils.py`, puis pousser un tag `vX.Y.Z`. GitHub compile Windows et Mac, et publie la release avec les empreintes.
+
+---
+
+Police Inter (SIL Open Font License). Moteurs et modèles tiers : FFmpeg, yt-dlp, Real-ESRGAN, SeedVR2, whisper.cpp, BiRefNet, LaMa, MDX-Net, RNNoise, RIFE, YuNet — chacun sous sa propre licence.
