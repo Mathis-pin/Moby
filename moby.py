@@ -1,0 +1,1721 @@
+# -*- coding: utf-8 -*-
+"""
+Moby — boîte à outils (téléchargement, conversion, upscaling IA…).
+
+Interface : une page HTML/CSS/JS affichée dans une fenêtre native (pywebview : WebView2 sous Windows,
+WebKit sous macOS). Sécurité :
+- aucune page web n'est servie : le HTML est chargé en mémoire, sans serveur ni accès réseau
+  (Content-Security-Policy stricte, polices et images embarquées) ;
+- la page ne voit que les fonctions listées dans API (window.expose), jamais les objets Python ;
+- chaque appel est vérifié : liens http(s) seulement, fichiers ouverts uniquement s'ils viennent
+  de l'appli (téléchargés, convertis, choisis par l'utilisateur dans une boîte de dialogue).
+"""
+import os
+import sys
+import io
+import re
+import json
+import time
+import math
+import base64
+import threading
+import subprocess
+import webbrowser
+import urllib.parse
+
+import outils as O
+from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
+                    DownloadManager, Upscaler, Converter, EngineInstaller, Job, log_error, read_json,
+                    write_json, human_size, human_duration, open_path, reveal_in_folder, find_comfyui,
+                    model_by_key, model_installed, model_size, model_root, is_comfy,
+                    fx_defaults, clean_fx, fx_summary, fx_is_identity, ffmpeg_fx_image, http_get, run,
+                    UPSCALE_MODELS, SPEED_LABELS, FX_SPECS, FX_GROUPS, FX_HELP, UP_MODES, CLEANUP,
+                    OUTPUT_QUALITY, CONV_FORMATS, CONV_GROUPS, CONV_QUALITY, CONV_SIZES, VIDEO_EXT, AUDIO_EXT,
+                    IMAGE_EXT, VIDEO_EXTS, AUDIO_FORMATS, VIDEO_FORMATS, KIND_LABELS, QUALITY_LABELS, BROWSERS,
+                    INTERVALS, DELAYS, SEARCH_COUNT, CHANNEL_BATCH, CHANNEL_RE, yt_json, norm_entry,
+                    channel_tab_url, human_count, conv_possible, WORK_DIR, YTDLP, FFMPEG, FFPROBE,
+                    ESRGAN, ESRGAN_DIR, SEEDVR_DIR, dir_size, ffmpeg_exe, _COMFY_CACHE, COMFY_CFG)
+
+try:
+    from PIL import Image
+except Exception:       # Pillow est embarqué dans l'appli ; sans lui, pas d'aperçu
+    Image = None
+
+RES_DIR = O.RES_DIR
+UI_DIR = os.path.join(RES_DIR, "ui")
+TASKS_PATH = os.path.join(DEP_DIR, "taches.json")
+
+
+# --------------------------------------------------------------------------
+# Catalogue des outils (affiché sur l'accueil) : famille → outils
+# page = écran de l'appli ; None = prévu dans une prochaine étape
+# --------------------------------------------------------------------------
+CATALOG = [
+    {"id": "download", "name": "Télécharger", "color": "#6a45f5", "tools": [
+        ("Liens", "YouTube, Instagram, TikTok… en qualité max", "download"),
+        ("Rechercher", "vidéos, chaînes, playlists", "search"),
+        ("Historique", "tout ce que tu as téléchargé", "history")]},
+    {"id": "convert", "name": "Convertir", "color": "#6a45f5", "tools": [
+        ("Convertisseur", "vidéo, audio, image, PDF", "convert"),
+        ("Vectoriser", "PNG, JPG → SVG pour la découpe", None),
+        ("Documents", "Word, Excel, PowerPoint, PDF, EPUB", None),
+        ("Sous-titres", "SRT, VTT, ASS", None),
+        ("Polices", "TTF, OTF, WOFF, WOFF2", None),
+        ("3D", "STL, OBJ, 3MF, GLB, PLY", None)]},
+    {"id": "video", "name": "Vidéo", "color": "#6a45f5", "tools": [
+        ("Upscaling IA", "Nomos, SeedVR2… jusqu'en 4K", "upscale"),
+        ("Couper et assembler", "sans perte de qualité", None),
+        ("Compresser", "à une taille précise (8 Mo, 25 Mo…)", None),
+        ("Sous-titres", "intégrer, styliser, incruster", None),
+        ("Transcription", "sous-titres automatiques, éditeur", None),
+        ("Recadrage vertical", "suit le visage, pour TikTok", None),
+        ("Fluidifier en 60 i/s", "interpolation IA", None),
+        ("Stabiliser", "vidéo tremblée", None),
+        ("Enregistrer l'écran", "avec ou sans son", None)]},
+    {"id": "audio", "name": "Audio", "color": "#ff5c7a", "tools": [
+        ("Séparer voix et musique", "karaoké, sample, remix", None),
+        ("Débruiter", "vent, souffle, ventilateur", None),
+        ("Transcrire", "texte et sous-titres", None),
+        ("Normaliser le volume", "standard YouTube et TikTok", None),
+        ("Couper les silences", "automatique", None),
+        ("BPM et tonalité", "détection", None),
+        ("Tags et pochette", "titre, artiste, image du MP3", None)]},
+    {"id": "image", "name": "Image", "color": "#3fc1d6", "tools": [
+        ("Détourage", "fond transparent, couleur, flou, ombre", None),
+        ("Gomme magique", "effacer un objet, une personne", None),
+        ("Photo produit", "détourer, fond propre, formats", None),
+        ("Agrandir", "upscale IA des photos", None),
+        ("Restaurer les visages", "photos floues ou anciennes", None),
+        ("Compression", "même rendu, bien plus léger", None),
+        ("Texte d'une image", "OCR : copier le texte", None),
+        ("Traitement par lots", "redimensionner, renommer, filigrane", None),
+        ("Métadonnées", "voir, supprimer le GPS", None)]},
+    {"id": "pdf", "name": "Documents et PDF", "color": "#f5a524", "tools": [
+        ("Fusionner et diviser", "réorganiser les pages", None),
+        ("Compresser un PDF", "pour l'envoyer par mail", None),
+        ("OCR", "rendre un scan cherchable", None),
+        ("Protéger", "mot de passe, déverrouiller", None),
+        ("PDF vers Word", "modifiable", None),
+        ("Bureautique vers PDF", "Word, Excel, PowerPoint", None)]},
+    {"id": "files", "name": "Fichiers", "color": "#2eb87e", "tools": [
+        ("Archives", "créer, modifier, mot de passe", None),
+        ("Polices", "aperçu, installer, alléger", None),
+        ("Doublons", "photos et vidéos en double", None),
+        ("Rangement auto", "trier un dossier selon des règles", None),
+        ("Renommer en lot", "numéros, dates, modèles", None),
+        ("Vérifier un fichier", "empreinte SHA-256", None)]},
+    {"id": "3d", "name": "3D", "color": "#8b7cff", "tools": [
+        ("Convertir", "STL, OBJ, 3MF, GLB", None),
+        ("Réparer", "trous, faces inversées", None),
+        ("Simplifier", "moins de polygones", None),
+        ("Mesures", "volume, poids de filament, temps", None)]},
+    {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
+        ("QR codes", "créer et lire", None),
+        ("Capture d'écran", "annotations, flou automatique", None),
+        ("Pipette", "une couleur n'importe où à l'écran", None),
+        ("Recettes", "enchaîner plusieurs outils", None),
+        ("Dossier surveillé", "traite tout ce qui y arrive", None),
+        ("Planifier", "lancer la nuit, éteindre le PC à la fin", None)]},
+]
+
+
+# --------------------------------------------------------------------------
+# Presse-papiers (sans Tk)
+# --------------------------------------------------------------------------
+def clipboard_get():
+    try:
+        if IS_WIN:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=10,
+                               creationflags=O.NO_WINDOW)
+            return r.stdout
+        if IS_MAC:
+            return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=10).stdout
+    except Exception as e:
+        log_error(f"presse-papiers: {e}")
+    return ""
+
+
+def clipboard_set(text):
+    try:
+        if IS_WIN:
+            subprocess.run(["clip"], input=text.encode("utf-16-le"), timeout=10, creationflags=O.NO_WINDOW)
+        elif IS_MAC:
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=10)
+        return True
+    except Exception as e:
+        log_error(f"presse-papiers: {e}")
+        return False
+
+
+# --------------------------------------------------------------------------
+# Temps restant : vitesse de progression mesurée sur les 30 dernières secondes
+# --------------------------------------------------------------------------
+class Eta:
+    def __init__(self):
+        self.s = {}
+
+    def feed(self, key, p, running=True):
+        now = time.time()
+        pts = self.s.setdefault(key, [])
+        if not running:
+            pts.clear()
+            return
+        if pts and p + 0.5 < pts[-1][1]:     # la progression est repartie de zéro (étape suivante)
+            pts.clear()
+        pts.append((now, p))
+        while pts and now - pts[0][0] > 40:
+            pts.pop(0)
+
+    def get(self, key):
+        pts = self.s.get(key) or []
+        if len(pts) < 3 or pts[-1][0] - pts[0][0] < 4:
+            return None
+        (t0, p0), (t1, p1) = pts[0], pts[-1]
+        rate = (p1 - p0) / max(0.001, t1 - t0)
+        if rate <= 0.0005:
+            return None
+        return (100.0 - p1) / rate
+
+
+def fmt_left(sec):
+    if sec is None:
+        return ""
+    sec = int(max(0, sec))
+    if sec < 60:
+        return f"{max(1, sec)} s"
+    if sec < 3600:
+        m, s = divmod(sec, 60)
+        return f"{m} min {s:02d} s" if m < 10 else f"{m} min"
+    h, m = divmod(sec // 60, 60)
+    return f"{h} h {m:02d} min"
+
+
+def parse_speed(txt):
+    """« 2.31MiB/s » → octets par seconde."""
+    m = re.match(r"\s*([\d.,]+)\s*([KMG]?i?B)/s", txt or "")
+    if not m:
+        return 0.0
+    n = float(m.group(1).replace(",", "."))
+    mult = {"B": 1, "KiB": 1024, "KB": 1000, "MiB": 1024 ** 2, "MB": 1e6, "GiB": 1024 ** 3, "GB": 1e9}
+    return n * mult.get(m.group(2), 1)
+
+
+def fmt_speed(bps):
+    if bps <= 0:
+        return "0 Mo/s"
+    mo = bps / 1024 ** 2
+    return f"{mo:.1f} Mo/s".replace(".", ",") if mo < 100 else f"{mo:.0f} Mo/s"
+
+
+# --------------------------------------------------------------------------
+# Cœur de l'appli : remplace l'ancienne fenêtre Tk pour le moteur
+# --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# Mise à jour de Moby lui-même : au démarrage, puis toutes les 3 heures.
+# Les versions sont publiées sur GitHub (dépôt public, onglet Releases).
+# Chaque fichier est vérifié avec son empreinte SHA-256 (fichier SHA256SUMS.txt de la version).
+# --------------------------------------------------------------------------
+APP_REPO = "Mathis-pin/Moby"      # dépôt public (l'ancien nom ViDio-plus redirige ici)
+APP_CHECK_EVERY = 3 * 3600
+APP_ASSET = "Moby-windows.exe" if IS_WIN else "Moby-mac.zip"
+
+
+def _ver(t):
+    return tuple(int(x) for x in re.findall(r"\d+", t or "")[:3]) or (0,)
+
+
+class AppUpdater:
+    def __init__(self, core):
+        self.core = core
+        self.latest = ""
+        self.notes = ""
+        self.url = ""
+        self.sums_url = ""
+        self.size = 0
+        self.state = "idle"      # idle / checking / uptodate / available / downloading / ready / error
+        self.progress = 0.0
+        self.error = ""
+        self.last = 0.0
+        self.file = ""
+
+    def frozen(self):
+        return bool(getattr(sys, "frozen", False))
+
+    def check(self, manual=False):
+        if self.state in ("checking", "downloading"):
+            return
+        self.state, self.error = "checking", ""
+        try:
+            d = json.loads(http_get(f"https://api.github.com/repos/{APP_REPO}/releases/latest", timeout=20))
+            tag = d.get("tag_name") or ""
+            assets = {a.get("name"): a for a in d.get("assets") or []}
+            a, sums = assets.get(APP_ASSET), assets.get("SHA256SUMS.txt")
+            self.last = time.time()
+            if _ver(tag) > _ver(APP_VERSION) and a and sums:
+                url = a.get("browser_download_url") or ""
+                if not url.lower().startswith(f"https://github.com/{APP_REPO}/releases/download/".lower()):
+                    raise ValueError("adresse de téléchargement inattendue")
+                self.latest, self.notes = tag.lstrip("v"), (d.get("body") or "")[:3000]
+                self.url, self.sums_url, self.size = url, sums.get("browser_download_url") or "", int(a.get("size") or 0)
+                self.state = "available"
+            else:
+                self.state = "uptodate"
+        except Exception as e:
+            self.last = time.time()
+            self.state = "error" if manual else "idle"
+            self.error = "Impossible de vérifier les mises à jour de Moby." if manual else ""
+            log_error(f"maj Moby: {e}")
+
+    def install(self):
+        if self.state != "available" or not self.frozen():
+            return False
+        threading.Thread(target=self._download, daemon=True).start()
+        return True
+
+    def _download(self):
+        self.state, self.progress, self.error = "downloading", 0.0, ""
+        try:
+            folder = os.path.join(DEP_DIR, "maj")
+            O.shutil.rmtree(folder, ignore_errors=True)
+            os.makedirs(folder, exist_ok=True)
+            sums = http_get(self.sums_url, timeout=30).decode("utf-8", "replace")
+            want = ""
+            for line in sums.splitlines():
+                parts = line.strip().split()
+                if len(parts) == 2 and parts[1].lstrip("*") == APP_ASSET:
+                    want = parts[0].lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", want):
+                raise ValueError("empreinte absente de la version")
+            dest = os.path.join(folder, APP_ASSET)
+
+            def prog(done, total):
+                self.progress = 100.0 * done / max(1, total or self.size)
+            O.http_download(self.url, dest, prog, timeout=120)
+            if O.sha256_file(dest) != want:
+                raise ValueError("le fichier téléchargé ne correspond pas à son empreinte")
+            self.file = dest
+            self.state = "ready"
+        except Exception as e:
+            self.state, self.error = "available", f"Mise à jour impossible : {e}"
+            log_error(f"maj Moby: {e}")
+
+    def restart(self):
+        """Remplace l'appli par la nouvelle version, puis la relance (après la fermeture propre de celle-ci)."""
+        if self.state != "ready" or not self.file:
+            return False
+        pid = os.getpid()
+        if IS_WIN:
+            exe = sys.executable
+            script = os.path.join(os.path.dirname(self.file), "maj.cmd")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("@echo off\r\nchcp 65001 >nul\r\n"
+                        f":attente\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto attente)\r\n"
+                        f"move /Y \"{exe}\" \"{exe}.ancien\" >nul\r\n"
+                        f"move /Y \"{self.file}\" \"{exe}\" >nul || move /Y \"{exe}.ancien\" \"{exe}\" >nul\r\n"
+                        f"start \"\" \"{exe}\"\r\n")
+            subprocess.Popen(["cmd", "/c", script], creationflags=O.NO_WINDOW | 0x00000008, close_fds=True)
+        else:
+            app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
+            if not app.endswith(".app"):
+                return False
+            folder = os.path.dirname(self.file)
+            script = os.path.join(folder, "maj.sh")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n"
+                        f"while kill -0 {pid} 2>/dev/null; do sleep 1; done\n"
+                        f"cd \"{folder}\" && /usr/bin/ditto -x -k \"{self.file}\" nouveau || exit 1\n"
+                        f"NEW=$(ls -d nouveau/*.app | head -n 1)\n"
+                        f"rm -rf \"{app}.ancien\"; mv \"{app}\" \"{app}.ancien\" && mv \"$NEW\" \"{app}\" "
+                        f"|| mv \"{app}.ancien\" \"{app}\"\n"
+                        f"xattr -dr com.apple.quarantine \"{app}\" 2>/dev/null\n"
+                        f"open \"{app}\"\n")
+            os.chmod(script, 0o755)
+            subprocess.Popen(["/bin/sh", script], start_new_session=True, close_fds=True)
+        return True
+
+    def snapshot(self):
+        return {"state": self.state, "latest": self.latest, "current": APP_VERSION, "notes": self.notes,
+                "progress": round(self.progress, 1), "error": self.error, "frozen": self.frozen(),
+                "size": human_size(self.size) if self.size else ""}
+
+
+# --------------------------------------------------------------------------
+# Ressources utilisées par chaque tâche (processeur, mémoire, disque, carte graphique)
+# --------------------------------------------------------------------------
+try:
+    import psutil
+except Exception:
+    psutil = None
+
+
+def _fmt_bytes(n):
+    if n >= 1024 ** 3:
+        return f"{n / 1024 ** 3:.1f} Go".replace(".", ",")
+    return f"{n / 1024 ** 2:.0f} Mo"
+
+
+class ResMon:
+    """Mesure toutes les 2 s, seulement quand une tâche tourne : coût négligeable."""
+
+    def __init__(self):
+        self.cache = {}         # pid -> psutil.Process (cpu_percent a besoin de deux mesures)
+        self.io = {}            # id de tâche -> (temps, octets lus+écrits)
+        self.data = {}          # id de tâche -> dict affiché
+        self.gpu = None
+        self.ncpu = (psutil.cpu_count() or 1) if psutil else 1
+        self.smi = O.shutil.which("nvidia-smi")
+
+    def _tree(self, procs):
+        out = []
+        for pr in procs:
+            if pr is None:
+                continue
+            pid = getattr(pr, "pid", None)
+            if not pid:
+                continue
+            try:
+                root = self.cache.get(pid) or psutil.Process(pid)
+                self.cache[pid] = root
+                out.append(root)
+                for c in root.children(recursive=True):
+                    out.append(self.cache.setdefault(c.pid, c))
+            except Exception:
+                pass
+        return out
+
+    def _gpu(self):
+        if not self.smi:
+            return None, {}
+        try:
+            g = subprocess.run([self.smi, "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                                "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4,
+                               creationflags=O.NO_WINDOW).stdout.strip().splitlines()
+            a = subprocess.run([self.smi, "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=4, creationflags=O.NO_WINDOW).stdout
+            per = {}
+            for line in a.splitlines():
+                parts = [x.strip() for x in line.split(",")]
+                if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                    per[int(parts[0])] = int(parts[1]) * 1024 ** 2
+            if g:
+                name, util, used, total, temp = [x.strip() for x in g[0].split(",")][:5]
+                return {"name": name, "util": int(util), "used": int(used) * 1024 ** 2, "total": int(total) * 1024 ** 2,
+                        "temp": int(temp)}, per
+        except Exception:
+            pass
+        return None, {}
+
+    def sample(self, core):
+        if psutil is None:
+            return
+        roots = {}
+        for j in list(core.dl.jobs):
+            if j.state == "running":
+                roots["dl:" + j.id] = [j.proc]
+        if core.conv.running:
+            roots["conv"] = [core.conv.proc]
+        up = core.up
+        if up.running:
+            roots["up"] = [up.proc, up.enc, getattr(up.comfy, "proc", None) if up.comfy else None]
+        if core.installer.running:
+            roots["inst"] = [core.installer.proc]
+        if not roots:
+            self.data, self.io = {}, {}
+            return
+        heavy = "up" in roots
+        gpu, per = self._gpu() if heavy or self.gpu is None else (self.gpu, {})
+        if heavy:
+            self.gpu = gpu
+        now = time.time()
+        data = {}
+        alive = set()
+        for tid, procs in roots.items():
+            cpu = ram = iob = 0.0
+            vram = 0
+            for p in self._tree(procs):
+                alive.add(p.pid)
+                try:
+                    with p.oneshot():
+                        cpu += p.cpu_percent(None)
+                        ram += p.memory_info().rss
+                        try:
+                            io = p.io_counters()
+                            iob += io.read_bytes + io.write_bytes
+                        except Exception:
+                            pass
+                    vram += per.get(p.pid, 0)
+                except Exception:
+                    pass
+            t0, b0 = self.io.get(tid, (now, iob))
+            rate = (iob - b0) / max(0.5, now - t0) if now > t0 else 0.0
+            self.io[tid] = (now, iob)
+            d = {"cpu": f"{min(100.0, cpu / self.ncpu):.0f} %", "ram": _fmt_bytes(ram),
+                 "disk": fmt_speed(max(0.0, rate))}
+            if tid in ("up",) and gpu:
+                d.update(gpu=f"{gpu['util']} %", vram=_fmt_bytes(vram) if vram else
+                         f"{_fmt_bytes(gpu['used'])} / {_fmt_bytes(gpu['total'])}", gpu_name=gpu["name"],
+                         temp=f"{gpu['temp']} °C")
+            data[tid] = d
+        self.cache = {pid: p for pid, p in self.cache.items() if pid in alive}
+        self.data = data
+
+    def machine(self):
+        if psutil is None:
+            return {}
+        vm = psutil.virtual_memory()
+        return {"cpu": f"{psutil.cpu_percent(None):.0f} %", "ram": f"{_fmt_bytes(vm.used)} / {_fmt_bytes(vm.total)}"}
+
+
+class Core:
+    def __init__(self):
+        os.makedirs(DEP_DIR, exist_ok=True)
+        self.cfg = Config()
+        COMFY_CFG.update({k: self.cfg.get(k) for k in ("comfy_python", "comfy_main", "comfy_base")})
+        for d in self.cfg.dirs().values():
+            os.makedirs(d, exist_ok=True)
+        self.history = History()
+        self.gate = ToolGate()
+        self.env = {"node": False, "js_flag": False, "ytdlp": "", "ffmpeg": "", "esrgan": os.path.exists(ESRGAN),
+                    "comfy": False}
+        self.status = "Démarrage…"
+        self.updating = False
+        self.history_rev = 0
+        self.update_rev = 0
+        self.env_rev = 0
+        self.drop = {"seq": 0, "paths": []}
+        self.updater = Updater(self)
+        self.dl = DownloadManager(self)
+        self.up = Upscaler(self)
+        self.conv = Converter()
+        self.installer = EngineInstaller()
+        self.eta = Eta()
+        self.app_update = AppUpdater(self)
+        self.res = ResMon()
+        self.allowed = set()            # fichiers que la page a le droit de faire ouvrir
+        self.conv_kept = False          # liste de conversion mise de côté (reprise possible)
+        self._restore()
+        threading.Thread(target=self._startup, daemon=True).start()
+        threading.Thread(target=self._ticker, daemon=True).start()
+
+    # ---- crochets appelés par le moteur
+    def post(self, fn, *args):
+        try:
+            fn(*args)
+        except Exception as e:
+            log_error(f"post: {e}")
+
+    def set_status(self, text):
+        self.status = text
+
+    def refresh_history(self):
+        self.history_rev += 1
+
+    def refresh_update_log(self):
+        self.update_rev += 1
+
+    def on_update_state(self, busy):
+        self.updating = busy
+        if not busy:
+            self.status = "Prêt"
+
+    def refresh_env_async(self):
+        threading.Thread(target=self.refresh_env, daemon=True).start()
+
+    def refresh_env(self):
+        e = self.env
+        e["node"] = O.shutil.which("node") is not None
+        e["ytdlp"] = Updater.ytdlp_version()
+        e["ffmpeg"] = Updater.ffmpeg_version()
+        e["esrgan"] = os.path.exists(ESRGAN)
+        _COMFY_CACHE[0] = 0.0
+        e["comfy"] = bool(find_comfyui())
+        if e["ytdlp"]:
+            try:
+                e["js_flag"] = "--js-runtimes" in run([YTDLP, "--help"], timeout=30).stdout
+            except Exception:
+                e["js_flag"] = False
+        self.env_rev += 1
+
+    def _startup(self):
+        try:
+            self.status = "Vérification des composants…"
+            missing = not os.path.exists(YTDLP) or not ffmpeg_exe()
+            self.refresh_env()
+            threading.Thread(target=self.app_update.check, daemon=True).start()
+            if missing or self.cfg.get("auto_update", True):
+                self.updater.check_all(blocking=True)
+            self.refresh_env()
+            if not self.updating:
+                self.status = "Prêt"
+        except Exception as e:
+            log_error(f"démarrage: {e}")
+            self.status = "Prêt"
+
+    def _ticker(self):
+        """Tâches de fond : vérification des mises à jour, arrêt du moteur SeedVR2 inutilisé, temps restant."""
+        last_check = 0
+        while True:
+            try:
+                self.up.comfy_idle()
+                au = self.app_update
+                if au.last and time.time() - au.last > APP_CHECK_EVERY and au.state not in ("downloading", "ready"):
+                    threading.Thread(target=au.check, daemon=True).start()
+                if time.time() - last_check > 300:
+                    last_check = time.time()
+                    if self.cfg.get("auto_update", True):
+                        last = self.cfg.get("last_update_check")
+                        due = True
+                        if last:
+                            try:
+                                elapsed = (O.datetime.now() - O.datetime.strptime(last, "%Y-%m-%d %H:%M:%S")).total_seconds()
+                                due = elapsed >= float(self.cfg.get("update_interval_h", 6)) * 3600
+                            except Exception:
+                                due = True
+                        if due:
+                            threading.Thread(target=self.updater.check_all, daemon=True).start()
+                for j in list(self.dl.jobs):
+                    self.eta.feed("dl:" + j.id, j.progress, j.state == "running")
+                self.eta.feed("conv", self._conv_progress(), self.conv.running and not self.conv.paused)
+                self.eta.feed("up", self.up.progress, self.up.running and not self.up.paused)
+                self.eta.feed("inst", self.installer.progress, bool(self.installer.running))
+                tick = getattr(self, "_tick", 0) + 1
+                self._tick = tick
+                if tick % 2 == 0:
+                    self.res.sample(self)
+            except Exception as e:
+                log_error(f"ticker: {e}")
+            time.sleep(1.0)
+
+    def _conv_progress(self):
+        todo = [i for i in self.conv.items if i.state != "skipped"]
+        return sum(i.progress for i in todo) / max(1, len(todo))
+
+    # ---- tâches gardées d'une session à l'autre
+    def _restore(self):
+        data = read_json(TASKS_PATH, {})
+        for d in data.get("downloads", []):
+            try:
+                self.dl.add(Job.from_dict(d))
+            except Exception:
+                pass
+        conv = data.get("convert") or {}
+        paths = [p for p in conv.get("paths", []) if os.path.isfile(p)]
+        if paths:
+            self.conv.add(paths)
+            for it in self.conv.items:
+                it.status = "Mis de côté"
+            self.conv.opts = conv.get("opts") or {}
+            self.conv_kept = True
+
+    def save_tasks(self):
+        dls = [j.to_dict() for j in self.dl.jobs if j.state in ("queued", "running", "paused")]
+        conv = {}
+        pending = [i.path for i in self.conv.items if i.state in ("queued", "running")]
+        if pending and (self.conv.running or self.conv_kept):
+            conv = {"paths": pending, "opts": self.conv.opts}
+        try:
+            write_json(TASKS_PATH, {"downloads": dls, "convert": conv})
+        except Exception as e:
+            log_error(f"taches: {e}")
+
+    def shutdown(self):
+        """Fermeture : tout ce qui tourne est mis de côté pour être repris au prochain lancement."""
+        for j in self.dl.jobs:
+            if j.state == "running":
+                j.pausing = j.cancel = True
+                O.kill_tree(j.proc)
+        if self.conv.running:
+            self.conv_kept = True
+            self.conv.stop(keep=True)
+        if self.up.running and self.up.kind == "full":
+            self.up.stop(keep=True)
+        elif self.up.running:
+            self.up.stop()
+        t0 = time.time()
+        while (self.up.running or self.conv.running) and time.time() - t0 < 8:
+            time.sleep(0.2)
+        self.save_tasks()
+        try:
+            self.up.cleanup()
+        except Exception:
+            pass
+
+    # ---- liste unifiée des tâches (panneau Tâches, accueil, pages)
+    def kept_upscales(self):
+        out = []
+        try:
+            for n in sorted(os.listdir(WORK_DIR)):
+                d = os.path.join(WORK_DIR, n)
+                st = read_json(os.path.join(d, "etat.json"), {})
+                if not st.get("path") or (self.up.running and os.path.normcase(d) == os.path.normcase(
+                        self.up.resume_dir or "")):
+                    continue
+                total = int(st.get("total") or 0)
+                done_segs = len(st.get("segs") or [])
+                out.append({"dir": d, "path": st["path"], "opts": st.get("opts") or {}, "total": total,
+                            "segs": done_segs, "name": n})
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log_error(f"upscales gardés: {e}")
+        return out
+
+    def tasks(self):
+        items = []
+        speed = 0.0
+        for j in list(self.dl.jobs):
+            sp = parse_speed(j.speed) if j.state == "running" else 0.0
+            speed += sp
+            eta = j.eta if (j.eta and j.state == "running") else fmt_left(self.eta.get("dl:" + j.id)) if j.state == "running" else ""
+            acts = {"queued": ["pause", "cancel"], "running": ["pause", "cancel"], "paused": ["resume", "cancel"],
+                    "error": ["retry"], "done": ["open", "folder"], "cancelled": ["retry"]}.get(j.state, [])
+            if j.path:
+                self.allowed.add(os.path.normcase(os.path.abspath(j.path)))
+            items.append({"id": "dl:" + j.id, "family": "download", "title": j.title,
+                          "sub": " · ".join(x for x in (KIND_LABELS.get(j.kind, ""), j.fmt,
+                                                         QUALITY_LABELS.get(j.quality, "") if j.kind != "audio" else "",
+                                                         j.size) if x),
+                          "progress": round(j.progress, 1), "state": j.state, "status": j.status, "eta": eta,
+                          "speed": j.speed.strip() if j.state == "running" else "", "actions": acts,
+                          "error": j.error})
+        cv = self.conv
+        if cv.items and (cv.running or self.conv_kept or cv.summary):
+            n = len(cv.items)
+            prog = self._conv_progress()
+            if cv.running:
+                state = "paused" if cv.paused else "running"
+                acts = ["resume" if cv.paused else "pause", "stop", "cancel"]
+                cur = cv.current
+                status = f"{'En pause' if cv.paused else 'Conversion'} : {os.path.basename(cur.path)}" if cur else "Conversion…"
+            elif self.conv_kept:
+                state, acts, status = "stopped", ["resume", "cancel"], "Mis de côté — reprends quand tu veux"
+            else:
+                state = "done"
+                acts, status = ["clear"], cv.summary
+            fmt = CONV_FORMATS.get((cv.opts or {}).get("fmt", ""), ("", "", ""))[2]
+            items.append({"id": "conv", "family": "convert", "title": f"Conversion · {n} fichier{'s' if n > 1 else ''}",
+                          "sub": f"vers {fmt}" if fmt else "", "progress": round(prog, 1), "state": state,
+                          "status": status, "eta": fmt_left(self.eta.get("conv")) if state == "running" else "",
+                          "speed": "", "actions": acts, "error": ""})
+        up = self.up
+        if up.running or (up.kind and (up.result or up.error or up.status.startswith(("Annul", "Mis de côté")))):
+            name = os.path.basename(up.path or "")
+            if up.running:
+                state = "paused" if up.paused else "running"
+                acts = ["resume" if up.paused else "pause"] + (["stop"] if up.kind == "full" else []) + ["cancel"]
+            elif up.error:
+                state, acts = "error", []
+            elif up.result:
+                state, acts = "done", ["open", "folder"]
+                self.allowed.add(os.path.normcase(os.path.abspath(up.result)))
+            else:
+                state, acts = "cancelled", []
+            if not (up.kept and state in ("cancelled",)):
+                items.append({"id": "up", "family": "video",
+                              "title": ("Aperçu · " if up.kind == "preview" else "Upscaling · ") + name,
+                              "sub": "", "progress": round(up.progress, 1), "state": state, "status": up.status,
+                              "eta": fmt_left(self.eta.get("up")) if state == "running" else "", "speed": "",
+                              "actions": acts, "error": up.error})
+        for k in self.kept_upscales():
+            pct = 8 + 86 * (k["segs"] / max(1, math.ceil(k["total"] / 120))) if k["total"] else 0
+            items.append({"id": "upk:" + k["name"], "family": "video",
+                          "title": "Upscaling · " + os.path.basename(k["path"]),
+                          "sub": f"{model_by_key(k['opts'].get('model'))['label']} · × {k['opts'].get('factor', 2)}",
+                          "progress": round(min(95, pct), 1), "state": "stopped",
+                          "status": "Mis de côté — reprend là où il s'était arrêté", "eta": "", "speed": "",
+                          "actions": ["resume", "cancel"], "error": ""})
+        inst = self.installer
+        if inst.running:
+            items.append({"id": "inst", "family": "library", "title": "Installation · " +
+                          EngineInstaller.LABELS.get(inst.running, ""), "sub": "", "progress": round(inst.progress, 1),
+                          "state": "running", "status": inst.status, "eta": fmt_left(self.eta.get("inst")),
+                          "speed": "", "actions": ["cancel"], "error": ""})
+        for t in items:
+            r = self.res.data.get(t["id"])
+            if r and t["state"] == "running":
+                t["res"] = r
+        return items, speed
+
+
+CORE = None
+WINDOW = None
+
+
+# --------------------------------------------------------------------------
+# Fonctions accessibles depuis la page (et seulement elles)
+# --------------------------------------------------------------------------
+def _txt(v, n=500):
+    return str(v or "")[:n]
+
+
+def _is_url(u):
+    u = (u or "").strip()
+    return u.lower().startswith(("http://", "https://")) and len(u) < 4000 and not any(c in u for c in "\r\n\t ")
+
+
+def _allow(path):
+    if path:
+        CORE.allowed.add(os.path.normcase(os.path.abspath(path)))
+
+
+def _is_allowed(path):
+    if not path:
+        return False
+    p = os.path.normcase(os.path.abspath(path))
+    if p in CORE.allowed:
+        return True
+    roots = [CORE.cfg["download_dir"], DEP_DIR] + [d for d in [CORE.cfg.get("conv_dir")] if d]
+    return any(p == os.path.normcase(os.path.abspath(r)) or p.startswith(os.path.normcase(os.path.abspath(r)) + os.sep)
+               for r in roots if r)
+
+
+def boot():
+    """Données fixes pour la page : textes, listes de choix, catalogue."""
+    return {
+        "app": APP_NAME, "version": APP_VERSION, "platform": PLAT,
+        "catalog": [{"id": f["id"], "name": f["name"], "color": f["color"],
+                     "tools": [{"name": t[0], "desc": t[1], "page": t[2]} for t in f["tools"]]} for f in CATALOG],
+        "kinds": KIND_LABELS, "qualities": QUALITY_LABELS, "audio_formats": AUDIO_FORMATS,
+        "video_formats": VIDEO_FORMATS, "browsers": BROWSERS, "intervals": list(INTERVALS.items()), "delays": list(DELAYS.items()),
+        "conv_formats": {k: {"family": v[0], "ext": v[1], "label": v[2]} for k, v in CONV_FORMATS.items()},
+        "conv_groups": [[g, list(ks)] for g, ks in CONV_GROUPS], "conv_quality": list(CONV_QUALITY),
+        "conv_sizes": list(CONV_SIZES),
+        "up_modes": UP_MODES, "cleanup": list(CLEANUP),
+        "out_quality": {k: v["label"] for k, v in OUTPUT_QUALITY.items()},
+        "fx_specs": [{"key": k, "label": l, "min": lo, "max": hi, "help": FX_HELP.get(k, "")} for k, l, lo, hi in FX_SPECS],
+        "fx_groups": FX_GROUPS, "speed_labels": SPEED_LABELS,
+        "models": [{"key": m["key"], "label": m["label"], "kind": m["kind"], "speed": m["speed"],
+                    "reco": bool(m.get("reco")), "desc": m["desc"], "engine": "seedvr2" if is_comfy(m) else "esrgan",
+                    "size": human_size(model_size(m))} for m in UPSCALE_MODELS],
+        "settings": settings_get(),
+    }
+
+
+def state():
+    """Instantané léger, demandé toutes les ~0,7 s par la page."""
+    items, speed = CORE.tasks()
+    running = sum(1 for t in items if t["state"] == "running")
+    waiting = sum(1 for t in items if t["state"] == "queued")
+    paused = sum(1 for t in items if t["state"] in ("paused", "stopped"))
+    up = CORE.up
+    cv = CORE.conv
+    for i in cv.items:
+        if i.out:
+            _allow(i.out)
+    return {
+        "status": CORE.status, "updating": CORE.updating,
+        "history_rev": CORE.history_rev, "update_rev": CORE.update_rev, "env_rev": CORE.env_rev,
+        "tasks": items, "stats": {"running": running, "waiting": waiting, "paused": paused, "speed": fmt_speed(speed)},
+        "env": {"ytdlp": CORE.env.get("ytdlp"), "ffmpeg": CORE.env.get("ffmpeg"), "node": CORE.env.get("node"),
+                "esrgan": CORE.env.get("esrgan"), "seedvr2": CORE.env.get("comfy")},
+        "drop": CORE.drop,
+        "convert": {"running": cv.running, "paused": cv.paused, "summary": cv.summary, "kept": CORE.conv_kept,
+                    "items": [{"name": os.path.basename(i.path), "family": i.family, "size": human_size(i.size),
+                               "state": i.state, "status": i.status, "progress": round(i.progress, 1),
+                               "out": bool(i.out)} for i in cv.items]},
+        "upscale": {"running": up.running, "paused": up.paused, "kind": up.kind, "progress": round(up.progress, 1),
+                    "status": up.status, "error": up.error, "result": bool(up.result),
+                    "result_name": os.path.basename(up.result or ""), "preview_ready": up.preview_ready,
+                    "eta": fmt_left(CORE.eta.get("up")) if up.running and not up.paused else ""},
+        "app_update": CORE.app_update.snapshot(),
+        "machine": CORE.res.machine() if CORE.res.data else {},
+        "installer": {"running": CORE.installer.running, "progress": round(CORE.installer.progress, 1),
+                      "status": CORE.installer.status, "error": CORE.installer.error, "done": CORE.installer.done},
+    }
+
+
+# ---- tâches
+def task_action(task_id, action):
+    task_id, action = _txt(task_id, 200), _txt(action, 20)
+    if task_id.startswith("dl:"):
+        job = next((j for j in CORE.dl.jobs if j.id == task_id[3:]), None)
+        if not job:
+            return False
+        if action == "pause":
+            CORE.dl.pause(job)
+        elif action == "resume":
+            CORE.dl.resume(job)
+        elif action == "cancel":
+            if job.state == "paused":
+                job.state, job.status = "cancelled", "Annulé"
+            else:
+                CORE.dl.cancel(job)
+        elif action == "retry":
+            CORE.dl.retry(job)
+        elif action == "open" and job.path and os.path.exists(job.path):
+            open_path(job.path)
+        elif action == "folder" and job.path:
+            reveal_in_folder(job.path)
+        CORE.save_tasks()
+        return True
+    if task_id == "conv":
+        cv = CORE.conv
+        if action == "pause":
+            cv.set_paused(True)
+        elif action == "resume":
+            if cv.running:
+                cv.set_paused(False)
+            elif CORE.conv_kept:
+                CORE.conv_kept = False
+                cv.start(cv.opts, only_pending=True)
+        elif action == "stop":
+            CORE.conv_kept = True
+            cv.stop(keep=True)
+        elif action == "cancel":
+            if cv.running:
+                cv.stop()
+            CORE.conv_kept = False
+        elif action == "clear":
+            cv.summary = ""
+            cv.items = [i for i in cv.items if i.state in ("queued", "running")]
+        CORE.save_tasks()
+        return True
+    if task_id == "up":
+        up = CORE.up
+        if action == "pause":
+            up.set_paused(True)
+        elif action == "resume":
+            up.set_paused(False)
+        elif action == "stop":
+            up.stop(keep=True)
+        elif action == "cancel":
+            up.stop()
+        elif action == "open" and up.result:
+            open_path(up.result)
+        elif action == "folder" and up.result:
+            reveal_in_folder(up.result)
+        return True
+    if task_id.startswith("upk:"):
+        name = os.path.basename(task_id[4:])
+        k = next((x for x in CORE.kept_upscales() if x["name"] == name), None)
+        if not k:
+            return False
+        if action == "resume" and not CORE.up.running:
+            CORE.up.start(k["path"], k["opts"], resume_dir=k["dir"])
+        elif action == "cancel":
+            O.shutil.rmtree(k["dir"], ignore_errors=True)
+        return True
+    if task_id == "inst" and action == "cancel":
+        CORE.installer.stop()
+        return True
+    return False
+
+
+# ---- téléchargement
+def download_add(text, kind, fmt, quality, compat):
+    urls = []
+    for part in re.split(r"\s+", _txt(text, 100000)):
+        if _is_url(part) and part not in urls:
+            urls.append(part)
+    kind = kind if kind in KIND_LABELS else "video"
+    fmts = AUDIO_FORMATS if kind == "audio" else VIDEO_FORMATS
+    fmt = fmt if fmt in fmts else fmts[0]
+    quality = "max" if kind == "audio" else (quality if quality in QUALITY_LABELS else "max")
+    compat = bool(compat) and kind != "audio" and fmt != "WebM"
+    for u in urls:
+        CORE.dl.add(Job(u, kind, fmt, quality, compat))
+    c = CORE.cfg
+    c["last_kind"] = kind
+    c["last_audio_fmt" if kind == "audio" else "last_video_fmt"] = fmt
+    if kind != "audio":
+        c["last_quality"] = quality
+        c["compat_editing"] = bool(compat)
+    c.save()
+    CORE.save_tasks()
+    return len(urls)
+
+
+def download_analyze(url):
+    url = _txt(url, 4000).strip()
+    if not _is_url(url):
+        return {"ok": False, "text": "Colle d'abord un lien qui commence par http."}
+    try:
+        cmd = [YTDLP, "-J", "--no-playlist", "--skip-download", "--no-warnings"]
+        browser = (CORE.cfg.get("browser") or "aucun").lower()
+        if browser != "aucun":
+            cmd += ["--cookies-from-browser", browser]
+        if CORE.env.get("node") and CORE.env.get("js_flag"):
+            cmd += ["--js-runtimes", "node"]
+        with CORE.gate:
+            res = run(cmd + ["--", url], timeout=120)
+        if res.returncode != 0:
+            errs = [l[6:].strip() for l in res.stderr.splitlines() if l.startswith("ERROR:")]
+            return {"ok": False, "text": "Analyse impossible : " + DownloadManager.friendly(errs or [res.stderr.strip()])}
+        d = json.loads(res.stdout)
+        heights = [f.get("height") or 0 for f in d.get("formats") or []]
+        return {"ok": True, "title": d.get("title") or "Sans titre", "uploader": d.get("uploader") or "",
+                "duration": human_duration(d["duration"]) if d.get("duration") else "",
+                "max": f"{max(heights)}p" if heights and max(heights) else "", "site": d.get("extractor_key") or ""}
+    except Exception as e:
+        return {"ok": False, "text": f"Analyse impossible : {e}"}
+
+
+def download_clear():
+    CORE.dl.clear_finished()
+    CORE.save_tasks()
+    return True
+
+
+def clipboard_paste():
+    return clipboard_get()[:100000]
+
+
+def clipboard_copy(text):
+    return clipboard_set(_txt(text, 100000))
+
+
+def open_download_dir():
+    open_path(CORE.cfg["download_dir"])
+    return True
+
+
+# ---- recherche
+def search(query, mode):
+    q = _txt(query, 300).strip()
+    if not q:
+        return {"items": [], "title": ""}
+    if _is_url(q):
+        kind = "channel" if CHANNEL_RE.search(q) else "playlist"
+        return open_list(q, kind, "videos", 1)
+    if mode == "channels":
+        target = ("https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(q) + "&sp=EgIQAg%3D%3D")
+        d = yt_json(target, ["--playlist-end", "30"], CORE.env, CORE.gate)
+    else:
+        d = yt_json(f"ytsearch{SEARCH_COUNT}:{q}", (), CORE.env, CORE.gate)
+    items = [_entry(norm_entry(e)) for e in d.get("entries") or [] if e]
+    return {"items": items, "title": f"{len(items)} {'chaînes' if mode == 'channels' else 'résultats'} pour « {q} »",
+            "ctx": None}
+
+
+def _entry(it):
+    if it["kind"] == "channel":
+        meta = human_count(it["followers"], "abonnés") if it["followers"] else "Chaîne"
+    elif it["kind"] == "playlist":
+        meta = f"{it['count']} vidéos" if it.get("count") else "Playlist"
+    else:
+        meta = " · ".join(x for x in ("EN DIRECT" if it["live"] else human_duration(it["duration"]) if it["duration"] else "",
+                                      human_count(it["views"], "vues") if it["views"] else "") if x)
+    return {"kind": it["kind"], "url": it["url"], "title": it["title"], "channel": it["channel"],
+            "channel_url": it["channel_url"], "meta": meta, "thumb": it["thumb"], "live": it["live"]}
+
+
+def open_list(url, kind, tab="videos", start=1):
+    url = _txt(url, 2000)
+    if not _is_url(url):
+        return {"items": [], "title": "Lien invalide"}
+    tab = tab if tab in ("videos", "shorts", "streams", "playlists") else "videos"
+    start = max(1, int(start or 1))
+    if kind == "channel" and start == 1:
+        url = channel_tab_url(url, tab)
+    end = start + CHANNEL_BATCH - 1
+    d = yt_json(url, ["--playlist-start", str(start), "--playlist-end", str(end)], CORE.env, CORE.gate, timeout=180)
+    if d.get("_type") != "playlist":
+        items, name, more = [norm_entry(d)], d.get("title") or url, False
+    else:
+        items = [norm_entry(e) for e in d.get("entries") or [] if e]
+        name = d.get("channel") or d.get("uploader") or d.get("title") or url
+        name = re.sub(r"\s+-\s+(Videos|Shorts|Live|Playlists)$", "", name)
+        more = len(items) >= CHANNEL_BATCH
+    return {"items": [_entry(i) for i in items], "title": name,
+            "ctx": {"url": url, "kind": kind, "name": name, "next": end + 1, "more": more,
+                    "web": d.get("webpage_url") or url}}
+
+
+_THUMBS = {}
+
+
+def thumbs(urls):
+    """Miniatures en data: (la page n'a aucun accès réseau). https seulement, 2 Mo au plus."""
+    out = {}
+    for u in list(urls or [])[:60]:
+        u = _txt(u, 1000)
+        if not u.startswith("https://"):
+            continue
+        if u not in _THUMBS:
+            try:
+                data = http_get(u, timeout=15)
+                if len(data) > 2 * 1024 * 1024 or Image is None:
+                    continue
+                im = Image.open(io.BytesIO(data)).convert("RGB")
+                im.thumbnail((320, 180), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=82)
+                _THUMBS[u] = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+            except Exception:
+                _THUMBS[u] = ""
+        if _THUMBS.get(u):
+            out[u] = _THUMBS[u]
+    return out
+
+
+def search_download(entries, kind, fmt, quality):
+    kind = kind if kind in KIND_LABELS else "video"
+    fmts = AUDIO_FORMATS if kind == "audio" else VIDEO_FORMATS
+    fmt = fmt if fmt in fmts else fmts[0]
+    quality = "max" if kind == "audio" else (quality if quality in QUALITY_LABELS else "max")
+    compat = bool(CORE.cfg.get("compat_editing", True)) and kind != "audio" and fmt != "WebM"
+    n = 0
+    for e in list(entries or [])[:500]:
+        if isinstance(e, dict) and e.get("kind") == "video" and _is_url(e.get("url")):
+            j = Job(e["url"], kind, fmt, quality, compat)
+            j.title = _txt(e.get("title"), 300) or e["url"]
+            CORE.dl.add(j)
+            n += 1
+    CORE.save_tasks()
+    return n
+
+
+def open_web(url):
+    if _is_url(url):
+        webbrowser.open(url)
+        return True
+    return False
+
+
+# ---- historique
+def history_list(query="", flt="all"):
+    q = _txt(query, 200).strip().lower()
+    out = []
+    for e in CORE.history.items:
+        if flt == "errors" and e.get("status") != "Échec":
+            continue
+        if flt in KIND_LABELS and e.get("kind") != flt:
+            continue
+        if q and q not in (e.get("title", "") + " " + e.get("url", "")).lower():
+            continue
+        exists = bool(e.get("path")) and os.path.exists(e.get("path", ""))
+        if exists:
+            _allow(e["path"])
+        out.append({"id": e.get("id"), "date": e.get("date", "")[:16], "title": e.get("title", ""),
+                    "kind": KIND_LABELS.get(e.get("kind"), ""), "fmt": e.get("fmt", ""),
+                    "size": human_size(e["size"]) if e.get("size") else "", "status": e.get("status", ""),
+                    "error": e.get("error", ""), "exists": exists, "url": e.get("url", "")})
+    out.sort(key=lambda e: e["date"], reverse=True)
+    return {"items": out[:2000], "total": len(CORE.history.items)}
+
+
+def history_action(ids, action):
+    ids = [str(i) for i in (ids or [])][:2000]
+    sel = [e for e in (CORE.history.get(i) for i in ids) if e]
+    if action == "open":
+        for e in sel[:1]:
+            if e.get("path") and os.path.exists(e["path"]):
+                open_path(e["path"])
+                return True
+        return False
+    if action == "folder":
+        for e in sel[:1]:
+            reveal_in_folder(e.get("path", ""))
+        return True
+    if action == "copy":
+        return clipboard_set("\n".join(e.get("url", "") for e in sel if e.get("url")))
+    if action == "redownload":
+        for e in sel:
+            if not _is_url(e.get("url")):
+                continue
+            fmt = (e.get("fmt") or ("MP3" if e.get("kind") == "audio" else "MP4"))
+            fmt = {"WEBM": "WebM"}.get(fmt.upper(), fmt.upper())
+            j = Job(e["url"], e.get("kind", "video"), fmt, e.get("quality", "max"), e.get("compat", True))
+            j.title = e.get("title") or e["url"]
+            CORE.dl.add(j)
+        return True
+    if action == "remove":
+        CORE.history.remove([e["id"] for e in sel])
+        CORE.history_rev += 1
+        return True
+    return False
+
+
+def history_clear():
+    CORE.history.clear()
+    CORE.history_rev += 1
+    return True
+
+
+# ---- boîtes de dialogue natives
+def _dialog_open(multiple, types):
+    import webview
+    try:
+        res = WINDOW.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=multiple, file_types=types)
+    except Exception as e:
+        log_error(f"dialogue: {e}")
+        res = None
+    paths = [os.path.normpath(p) for p in (res or []) if p]
+    for p in paths:
+        _allow(p)
+    return paths
+
+
+def _dialog_folder():
+    import webview
+    try:
+        res = WINDOW.create_file_dialog(webview.FileDialog.FOLDER)
+    except Exception as e:
+        log_error(f"dialogue: {e}")
+        res = None
+    return os.path.normpath(res[0]) if res else ""
+
+
+def _pattern(exts):
+    return ";".join("*" + e for e in exts)
+
+
+# ---- conversion
+def convert_pick():
+    paths = _dialog_open(True, (f"Vidéo, audio, image ({_pattern(VIDEO_EXT + AUDIO_EXT + IMAGE_EXT)})",
+                                "Tous les fichiers (*.*)"))
+    return _conv_add(paths, True)
+
+
+def convert_add_paths(paths):
+    """Fichiers déposés sur la fenêtre : seulement ceux que Python a vus passer (dépôt, dialogue, appli)."""
+    return _conv_add(paths, False)
+
+
+def _conv_add(paths, trusted):
+    ok = []
+    for p in list(paths or [])[:2000]:
+        p = os.path.normpath(_txt(p, 2000))
+        if trusted or _is_allowed(p):
+            if os.path.isfile(p):
+                ok.append(p)
+    if CORE.conv.running:
+        return 0
+    CORE.conv_kept = False
+    return CORE.conv.add(ok)
+
+
+def convert_remove(indexes):
+    if CORE.conv.running:
+        return False
+    idx = {int(i) for i in (indexes or []) if str(i).isdigit()}
+    CORE.conv.items = [it for n, it in enumerate(CORE.conv.items) if n not in idx]
+    return True
+
+
+def convert_clear():
+    if not CORE.conv.running:
+        CORE.conv.items, CORE.conv.summary, CORE.conv_kept = [], "", False
+        CORE.save_tasks()
+    return True
+
+
+def convert_start(opts):
+    opts = opts if isinstance(opts, dict) else {}
+    fmt = opts.get("fmt") if opts.get("fmt") in CONV_FORMATS else "mp4"
+    o = {"fmt": fmt, "quality": opts.get("quality") if opts.get("quality") in CONV_QUALITY else "Maximale",
+         "size": opts.get("size") if opts.get("size") in CONV_SIZES else "Taille d'origine",
+         "dir": CORE.cfg.get("conv_dir") or "", "pdf_one": bool(opts.get("pdf_one", True))}
+    if not CORE.conv.items:
+        return {"ok": False, "text": "Ajoute d'abord des fichiers."}
+    if not any(conv_possible(i.family, fmt) for i in CORE.conv.items):
+        return {"ok": False, "text": f"Aucun fichier de la liste ne peut devenir du {CONV_FORMATS[fmt][2]}."}
+    CORE.cfg.update(conv_fmt=fmt, conv_quality=o["quality"], conv_size=o["size"], conv_pdf_one=o["pdf_one"])
+    CORE.cfg.save()
+    CORE.conv_kept = False
+    CORE.conv.start(o)
+    return {"ok": True}
+
+
+def convert_choose_dir():
+    d = _dialog_folder()
+    if d:
+        CORE.cfg["conv_dir"] = d
+        CORE.cfg.save()
+    return CORE.cfg.get("conv_dir") or ""
+
+
+def convert_reset_dir():
+    CORE.cfg["conv_dir"] = ""
+    CORE.cfg.save()
+    return ""
+
+
+def convert_open(index=None):
+    items = CORE.conv.items
+    if index is not None and str(index).isdigit() and int(index) < len(items) and items[int(index)].out:
+        reveal_in_folder(items[int(index)].out)
+        return True
+    outs = [i.out for i in items if i.out and os.path.exists(i.out)]
+    if outs:
+        reveal_in_folder(outs[-1])
+        return True
+    if CORE.cfg.get("conv_dir"):
+        open_path(CORE.cfg["conv_dir"])
+    return True
+
+
+# ---- upscaling
+def upscale_videos():
+    files = []
+    for key, d in CORE.cfg.dirs().items():
+        if key == "audio":
+            continue
+        try:
+            for name in os.listdir(d):
+                p = os.path.join(d, name)
+                if name.lower().endswith(VIDEO_EXTS) and os.path.isfile(p):
+                    files.append(p)
+        except Exception:
+            pass
+    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    out = []
+    for p in files[:200]:
+        _allow(p)
+        out.append({"path": p, "name": os.path.basename(p), "size": human_size(os.path.getsize(p))})
+    return out
+
+
+def upscale_pick():
+    paths = _dialog_open(False, (f"Vidéos ({_pattern(VIDEO_EXTS)})", "Tous les fichiers (*.*)"))
+    if not paths:
+        return None
+    p = paths[0]
+    return {"path": p, "name": os.path.basename(p), "size": human_size(os.path.getsize(p))}
+
+
+def upscale_model_info(mode, key):
+    m = model_by_key(key)
+    need = ""
+    if is_comfy(m) and not find_comfyui():
+        need = "seedvr2"
+        extra = "SeedVR2 n'est pas installé : installe-le depuis la Bibliothèque (≈ 7 Go)."
+    elif not is_comfy(m) and not os.path.exists(ESRGAN):
+        need = "esrgan"
+        extra = "Real-ESRGAN est absent : installe-le (45 Mo), sinon l'agrandissement se fera sans IA."
+    elif not model_installed(m):
+        extra = f"Téléchargé automatiquement au premier usage ({human_size(model_size(m))})."
+    else:
+        extra = ""
+    return {"desc": m["desc"], "extra": extra, "need": need,
+            "fx_default": fx_defaults("anime" if mode == "anime" else "real", m)}
+
+
+def upscale_settings():
+    c = CORE.cfg
+    mode = c.get("up_mode") if c.get("up_mode") in UP_MODES else "real"
+    return {"mode": mode, "model_real": c.get("up_model_real"), "model_anime": c.get("up_model_anime"),
+            "model_b_real": c.get("up_model_b_real") or "", "model_b_anime": c.get("up_model_b_anime") or "",
+            "factor": c.get("up_factor") if c.get("up_factor") in (2, 3, 4) else 2,
+            "clean": c.get("up_clean") if c.get("up_clean") in CLEANUP else "Aucun",
+            "quality": c.get("up_quality") if c.get("up_quality") in OUTPUT_QUALITY else "high",
+            "fx": clean_fx(c.get("up_fx"))}
+
+
+def _up_opts(o):
+    o = o if isinstance(o, dict) else {}
+    mode = o.get("mode") if o.get("mode") in UP_MODES else "real"
+    m = model_by_key(o.get("model"))
+    mb = model_by_key(o.get("model_b")) if o.get("model_b") else None
+    opts = {"mode": mode, "model": m["key"], "model_b": mb["key"] if mb and mb["key"] != m["key"] else "",
+            "factor": int(o.get("factor")) if str(o.get("factor")) in ("2", "3", "4") else 2,
+            "clean": o.get("clean") if o.get("clean") in CLEANUP else "Aucun",
+            "quality": o.get("quality") if o.get("quality") in OUTPUT_QUALITY else "high",
+            "fx": clean_fx(o.get("fx"))}
+    if isinstance(o.get("times"), list):
+        opts["times"] = [float(t) for t in o["times"][:3]]
+    c = CORE.cfg
+    c["up_mode"] = mode
+    c["up_model_" + mode] = opts["model"]
+    c["up_model_b_" + mode] = opts["model_b"]
+    c["up_factor"], c["up_clean"], c["up_quality"], c["up_fx"] = (opts["factor"], opts["clean"], opts["quality"],
+                                                                 opts["fx"])
+    c.save()
+    return opts
+
+
+def upscale_preview(path, opts):
+    path = _txt(path, 2000)
+    if CORE.up.running or not _is_allowed(path) or not os.path.isfile(path):
+        return False
+    _PV.clear()
+    CORE.up.preview(path, _up_opts(opts))
+    return True
+
+
+def upscale_start(path, opts):
+    path = _txt(path, 2000)
+    if CORE.up.running or not _is_allowed(path) or not os.path.isfile(path):
+        return False
+    o = _up_opts(opts)
+    o.pop("times", None)
+    CORE.up.start(path, o)
+    return True
+
+
+def upscale_result(action):
+    r = CORE.up.result
+    if r and os.path.exists(r):
+        (open_path if action == "open" else reveal_in_folder)(r)
+        return True
+    return False
+
+
+# ---- aperçu de l'upscaling : avant / après, finition en direct
+_PV = {}
+
+
+def preview_meta():
+    d = CORE.up.preview_data
+    CORE.up.preview_ready = False
+    if not d:
+        return None
+    o = d["opts"]
+    return {"model": d["model"], "w": d["w"], "h": d["h"], "W": d["W"], "H": d["H"], "ai": d["ai"],
+            "has_b": d.get("has_b"), "ai_failed": d.get("ai_failed"), "b_failed": d.get("b_failed"),
+            "per_frame": d["per_frame"], "frames": d["frames"], "path": d["path"],
+            "times": [it["time"] for it in d["items"]],
+            "time_labels": [human_duration(it["time"]) for it in d["items"]],
+            "opts": {k: o.get(k) for k in ("mode", "model", "model_b", "factor", "clean", "quality", "fx")}}
+
+
+def _pv_base(k):
+    d = CORE.up.preview_data
+    if not d or Image is None:
+        return None
+    key = (id(d), k)
+    if _PV.get("key") != key:
+        it = d["items"][k]
+        before = Image.open(it["before"]).convert("RGB")
+        src = before if it["src"] == it["before"] else Image.open(it["src"]).convert("RGB")
+        ai = Image.open(it["ai"]).convert("RGB")
+        ai_b = Image.open(it["ai_b"]).convert("RGB") if it.get("ai_b") else None
+        _PV.clear()
+        _PV.update(key=key, base=(before, src, ai, ai_b))
+    return _PV["base"]
+
+
+def _jpeg(im, q=90):
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=q)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def preview_view(k, zoom, cx, cy, vw, vh, fx):
+    """Rend la zone visible : avant (agrandissement simple) et après (IA + finition), à la taille de l'écran."""
+    try:
+        k = max(0, min(2, int(k)))
+        zoom = max(0, min(2, int(zoom)))
+        cx, cy = min(1.0, max(0.0, float(cx))), min(1.0, max(0.0, float(cy)))
+        vw, vh = max(40, min(3000, int(vw))), max(40, min(3000, int(vh)))
+        base = _pv_base(k)
+        if not base:
+            return None
+        d = CORE.up.preview_data
+        before, src, ai, ai_b = base
+        fx = clean_fx(fx)
+
+        def box(im):
+            bw, bh = min(im.width, vw / zoom), min(im.height, vh / zoom)
+            x0 = min(max(0.0, cx * im.width - bw / 2), im.width - bw)
+            y0 = min(max(0.0, cy * im.height - bh / 2), im.height - bh)
+            return int(x0), int(y0), int(x0 + bw), int(y0 + bh)
+
+        if zoom == 0:
+            r = min(vw / before.width, vh / before.height)
+            size = (max(1, int(before.width * r)), max(1, int(before.height * r)))
+            b_img = before.resize(size, Image.LANCZOS)
+            bx = (0, 0, ai.width, ai.height)
+        else:
+            b_img = before.crop(box(before))
+            if zoom == 2:
+                b_img = b_img.resize((b_img.width * 2, b_img.height * 2), Image.NEAREST)
+            bx = box(ai)
+        factor = d["opts"]["factor"]
+        m = 8 * factor + 16
+        big = (max(0, bx[0] - m), max(0, bx[1] - m), min(ai.width, bx[2] + m), min(ai.height, bx[3] + m))
+        img = ai.crop(big)
+        b = ai_b.crop(big) if (ai_b is not None and d["ai"]) else None
+        if not d["ai"]:
+            img = ffmpeg_fx_image(img, None, None, fx, factor, d.get("matrix", "bt709"))
+        elif not fx_is_identity(fx, b is not None):
+            img = ffmpeg_fx_image(img, src.crop(big), b, fx, factor, d.get("matrix", "bt709"))
+        img = img.crop((bx[0] - big[0], bx[1] - big[1], bx[2] - big[0], bx[3] - big[1]))
+        if zoom == 0:
+            r = min(vw / img.width, vh / img.height)
+            img = img.resize((max(1, int(img.width * r)), max(1, int(img.height * r))), Image.LANCZOS)
+        elif zoom == 2:
+            img = img.resize((img.width * 2, img.height * 2), Image.NEAREST)
+        return {"before": _jpeg(b_img), "after": _jpeg(img)}
+    except Exception as e:
+        log_error(f"aperçu direct: {e}")
+        return {"error": str(e)}
+
+
+def fx_text(fx, has_b):
+    return fx_summary(clean_fx(fx), bool(has_b))
+
+
+# ---- bibliothèque
+def library_state():
+    rows = []
+    for m in UPSCALE_MODELS:
+        if is_comfy(m):
+            continue
+        rows.append({"key": m["key"], "label": m["label"], "kind": m["kind"], "speed": SPEED_LABELS[m["speed"]],
+                     "size": human_size(model_size(m)), "installed": model_installed(m), "reco": bool(m.get("reco")),
+                     "desc": m["desc"]})
+    return {"models": rows, "esrgan": os.path.exists(ESRGAN), "seedvr2": bool(find_comfyui()),
+            "installer": {"running": CORE.installer.running, "status": CORE.installer.status,
+                          "progress": CORE.installer.progress}}
+
+
+def library_install(what):
+    if what in ("esrgan", "seedvr2") and not CORE.installer.running:
+        CORE.installer.start(what)
+        return True
+    return False
+
+
+def library_download(keys):
+    keys = [k for k in (keys or []) if model_by_key(k)["key"] == k and not is_comfy(model_by_key(k))]
+    keys = [k for k in keys if not model_installed(model_by_key(k))]
+    if keys and not CORE.installer.running:
+        CORE.installer.start("models", keys)
+        return True
+    return False
+
+
+def library_delete(keys):
+    if CORE.up.running or CORE.installer.running:
+        return False
+    for k in keys or []:
+        m = model_by_key(k)
+        if m["key"] != k or is_comfy(m):
+            continue
+        for name in m["files"]:
+            try:
+                os.remove(os.path.join(model_root(m), *name.split("/")))
+            except OSError:
+                pass
+    return True
+
+
+def library_remove_engine(what):
+    if CORE.up.running or CORE.installer.running or what not in ("esrgan", "seedvr2"):
+        return False
+    if what == "seedvr2":
+        CORE.up.comfy_stop()
+    O.shutil.rmtree(SEEDVR_DIR if what == "seedvr2" else ESRGAN_DIR, ignore_errors=True)
+    _COMFY_CACHE[0] = 0.0
+    CORE.refresh_env_async()
+    return True
+
+
+def library_engine_size(what):
+    return human_size(dir_size(SEEDVR_DIR if what == "seedvr2" else ESRGAN_DIR))
+
+
+# ---- paramètres
+SETTING_KEYS = {"browser": str, "max_parallel": int, "open_folder": bool, "allow_playlist": bool,
+                "auto_update": bool, "update_interval_h": int, "update_delay_h": int, "compat_editing": bool}
+
+
+def settings_get():
+    c = CORE.cfg
+    return {"browser": c.get("browser", "aucun"), "download_dir": c["download_dir"],
+            "max_parallel": c.get("max_parallel", 2), "open_folder": bool(c.get("open_folder")),
+            "allow_playlist": bool(c.get("allow_playlist")), "auto_update": bool(c.get("auto_update", True)),
+            "update_interval_h": c.get("update_interval_h", 6), "update_delay_h": c.get("update_delay_h", 0),
+            "last_update_check": c.get("last_update_check") or "", "compat_editing": bool(c.get("compat_editing", True)),
+            "last_kind": c.get("last_kind", "video"), "last_audio_fmt": c.get("last_audio_fmt", "MP3"),
+            "last_video_fmt": c.get("last_video_fmt", "MP4"), "last_quality": c.get("last_quality", "max"),
+            "conv_fmt": c.get("conv_fmt", "mp4"), "conv_quality": c.get("conv_quality", "Maximale"),
+            "conv_size": c.get("conv_size", "Taille d'origine"), "conv_dir": c.get("conv_dir") or "",
+            "conv_pdf_one": bool(c.get("conv_pdf_one", True))}
+
+
+def settings_set(values):
+    values = values if isinstance(values, dict) else {}
+    c = CORE.cfg
+    for k, typ in SETTING_KEYS.items():
+        if k in values:
+            try:
+                v = typ(values[k])
+            except Exception:
+                continue
+            if k == "browser" and v.lower() not in [b.lower() for b in BROWSERS]:
+                continue
+            if k == "max_parallel":
+                v = max(1, min(5, v))
+            c[k] = v.lower() if k == "browser" else v
+    c.save()
+    return settings_get()
+
+
+def settings_choose_dir():
+    d = _dialog_folder()
+    if d:
+        CORE.cfg["download_dir"] = d
+        CORE.cfg.save()
+        for p in CORE.cfg.dirs().values():
+            os.makedirs(p, exist_ok=True)
+    return CORE.cfg["download_dir"]
+
+
+def updates_check():
+    threading.Thread(target=lambda: CORE.updater.check_all(manual=True), daemon=True).start()
+    return True
+
+
+def updates_rollback():
+    if not any(os.path.exists(p + ".bak") for p in (YTDLP, FFMPEG, FFPROBE)):
+        return {"ok": False, "text": "Aucune version précédente n'est disponible."}
+    res = CORE.updater.rollback()
+    if res is None:
+        return {"ok": False, "text": "Une mise à jour est en cours, réessaie dans un instant."}
+    return {"ok": True, "text": "Version précédente restaurée."}
+
+
+def updates_log():
+    return [{"date": e.get("date", "")[:16], "comp": e.get("comp", ""), "action": e.get("action", ""),
+             "detail": e.get("detail", "")} for e in CORE.updater.log[:150]]
+
+
+def app_update_check():
+    threading.Thread(target=lambda: CORE.app_update.check(manual=True), daemon=True).start()
+    return True
+
+
+def app_update_install():
+    return CORE.app_update.install()
+
+
+def app_update_restart():
+    """Ferme Moby (les tâches en cours sont mises de côté) et laisse le script installer la nouvelle version."""
+    if not CORE.app_update.restart():
+        return False
+    threading.Timer(0.3, lambda: WINDOW.destroy()).start()
+    return True
+
+
+def open_dependencies():
+    open_path(DEP_DIR)
+    return True
+
+
+API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+       open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
+       history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
+       convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,
+       upscale_preview, upscale_start, upscale_result, preview_meta, preview_view, fx_text, library_state,
+       library_install, library_download, library_delete, library_remove_engine, library_engine_size,
+       settings_get, settings_set, settings_choose_dir, updates_check, updates_rollback, updates_log,
+       open_dependencies, app_update_check, app_update_install, app_update_restart]
+
+
+# --------------------------------------------------------------------------
+# Page : un seul document HTML, styles, script, police et logo embarqués
+# --------------------------------------------------------------------------
+def build_html():
+    def read(name, mode="r"):
+        with open(os.path.join(UI_DIR, name), mode + ("" if mode == "rb" else ""),
+                  **({} if mode == "rb" else {"encoding": "utf-8"})) as f:
+            return f.read()
+    html = read("index.html")
+    css = read("style.css")
+    js = read("app.js")
+    try:
+        font = base64.b64encode(read("inter.woff2", "rb")).decode()
+        css = (f"@font-face{{font-family:'Inter';src:url(data:font/woff2;base64,{font}) format('woff2');"
+               f"font-weight:100 900;font-style:normal;font-display:block}}\n") + css
+    except Exception:
+        pass
+    try:
+        logo = read("logo_paths.json")
+        json.loads(logo)
+    except Exception:
+        logo = "{}"
+    js = js.replace("/*LOGO*/{}", logo)
+    return html.replace("/*STYLE*/", css).replace("/*SCRIPT*/", js)
+
+
+def _on_drop(e):
+    try:
+        files = (e.get("dataTransfer") or {}).get("files") or []
+        paths = [f.get("pywebviewFullPath") for f in files if f.get("pywebviewFullPath")]
+        paths = [os.path.normpath(p) for p in paths if os.path.isfile(p)]
+        for p in paths:
+            _allow(p)
+        if paths:
+            CORE.drop = {"seq": CORE.drop["seq"] + 1, "paths": paths}
+    except Exception as ex:
+        log_error(f"dépôt: {ex}")
+
+
+def _on_loaded():
+    try:
+        from webview.dom import DOMEventHandler
+        WINDOW.dom.document.events.dragenter += DOMEventHandler(lambda e: None, True, True)
+        WINDOW.dom.document.events.dragover += DOMEventHandler(lambda e: None, True, True)
+        WINDOW.dom.document.events.drop += DOMEventHandler(_on_drop, True, True)
+    except Exception as e:
+        log_error(f"glisser-déposer: {e}")
+
+
+def _on_closing():
+    try:
+        CORE.shutdown()
+    except Exception as e:
+        log_error(f"fermeture: {e}")
+    return True
+
+
+def main():
+    global CORE, WINDOW
+    if "--selftest" in sys.argv:
+        return selftest()
+    if "--installer" in sys.argv:
+        i = sys.argv.index("--installer")
+        what = sys.argv[i + 1] if i + 1 < len(sys.argv) else "seedvr2"
+        return O.install_cli(what if what in EngineInstaller.LABELS else "seedvr2")
+    if "--diag-comfy" in sys.argv:
+        return O.diag_comfy()
+    import webview
+    webview.settings["ALLOW_DOWNLOADS"] = False
+    webview.settings["ALLOW_FILE_URLS"] = False
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    webview.settings["SHOW_DEFAULT_MENUS"] = False
+    if IS_WIN:
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Moby.App")
+        except Exception:
+            pass
+    CORE = Core()
+    WINDOW = webview.create_window(APP_NAME, html=build_html(), width=1320, height=860, min_size=(1040, 680),
+                                   background_color="#f3f2f9", text_select=True)
+    WINDOW.expose(*API)
+    WINDOW.events.loaded += _on_loaded
+    WINDOW.events.closing += _on_closing
+    icon = os.path.join(RES_DIR, "moby.ico" if IS_WIN else "moby.png")
+    webview.start(debug=False, private_mode=True, icon=icon if os.path.exists(icon) else None)
+
+
+def selftest():
+    """Vérifie, sans fenêtre, que l'appli et sa page se chargent sur ce système."""
+    res = {"version": APP_VERSION, "systeme": PLAT, "donnees": DEP_DIR}
+    try:
+        html = build_html()
+        res["page_ko"] = len(html) // 1024
+        res["api"] = len(API)
+        import webview  # noqa: F401
+        res["pywebview"] = True
+        res["ok"] = "/*SCRIPT*/" not in html and "/*STYLE*/" not in html
+    except Exception as e:
+        res.update(ok=False, erreur=str(e))
+    txt = json.dumps(res, ensure_ascii=False, indent=1)
+    if sys.stdout:
+        print(txt)
+    try:
+        os.makedirs(DEP_DIR, exist_ok=True)
+        with open(os.path.join(DEP_DIR, "selftest.json"), "w", encoding="utf-8") as f:
+            f.write(txt)
+    except Exception:
+        pass
+    sys.exit(0 if res.get("ok") else 1)
+
+
+if __name__ == "__main__":
+    main()

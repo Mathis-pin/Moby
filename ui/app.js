@@ -1,0 +1,1015 @@
+"use strict";
+/* Moby — interface. Tout le texte venant de Python ou d'Internet passe par textContent (jamais innerHTML). */
+(function () {
+const LOGO = /*LOGO*/{};
+let API = null, BOOT = null, ST = null, PAGE = "home", VIEW = null, LAST_DROP = 0;
+const SAVED = {};   // réglages d'écran gardés entre deux visites de page
+
+/* ---------------------------------------------------------------- outils DOM */
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k === "style") n.setAttribute("style", v);
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v === true) n.setAttribute(k, "");
+    else n.setAttribute(k, String(v));
+  }
+  for (const k of kids.flat()) if (k !== null && k !== undefined && k !== false)
+    n.appendChild(typeof k === "string" || typeof k === "number" ? document.createTextNode(String(k)) : k);
+  return n;
+}
+const NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs) { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v); return n; }
+const ICONS = {
+  home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
+  tasks: "M10 6h10M10 12h10M10 18h10M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2 2.3-2.2M4 18l1.2 1.2 2.3-2.2",
+  download: "M12 3v13M6 11l6 6 6-6M4 21h16",
+  convert: "M4 8h14l-3.5-3.5M20 16H6l3.5 3.5",
+  video: "M3 6h12v12H3zM15 10l6-3.5v11L15 14",
+  audio: "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+  image: "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6M16 9.5a1.5 1.5 0 1 0-.01 0",
+  pdf: "M6 2h9l5 5v15H6zM14 2v6h6M9 13h7M9 17h7",
+  files: "M3 6h6l2 2h10v11H3z",
+  "3d": "M12 2l9 5v10l-9 5-9-5V7zM12 12l9-5M12 12v10M12 12L3 7",
+  utils: "M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z",
+  library: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5",
+  settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5",
+  paste: "M9 3h6v3H9zM7 4.5H5V21h14V4.5h-2",
+  pause: "M8 5v14M16 5v14",
+  resume: "M7 4l13 8-13 8z",
+  stop: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  cancel: "M6 6l12 12M18 6L6 18",
+  retry: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
+  open: "M7 4l13 8-13 8z",
+  folder: "M3 6h6l2 2h10v11H3z",
+  external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+  check: "M5 12l5 5 9-10",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  plus: "M12 5v14M5 12h14",
+  clear: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
+  eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+  spark: "M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
+  link: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
+  back: "M15 5l-7 7 7 7",
+  copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.6v.2",
+  chip: "M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3",
+};
+function icon(name, size, stroke) {
+  const s = svgEl("svg", {viewBox: "0 0 24 24", width: size || 18, height: size || 18, fill: "none",
+    stroke: stroke || "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true"});
+  s.appendChild(svgEl("path", {d: ICONS[name] || ICONS.plus}));
+  return s;
+}
+function logo(size, fg, bg) {
+  const s = svgEl("svg", {viewBox: "0 0 200 200", width: size, height: size, "aria-hidden": "true"});
+  s.appendChild(svgEl("circle", {cx: 100, cy: 100, r: 76, fill: fg}));
+  if (LOGO.tail) s.appendChild(svgEl("path", {d: LOGO.tail, fill: bg}));
+  if (LOGO.water) s.appendChild(svgEl("path", {d: LOGO.water, fill: bg}));
+  return s;
+}
+function btn(label, opts, onclick) {
+  opts = opts || {};
+  const b = el("button", {class: "btn " + (opts.cls || ""), type: "button", title: opts.title, onclick, disabled: opts.disabled});
+  if (opts.icon) b.appendChild(icon(opts.icon, opts.size || 17));
+  if (label) b.appendChild(document.createTextNode(label));
+  return b;
+}
+function seg(options, value, onchange, opts) {
+  const box = el("div", {class: "seg", role: "radiogroup"});
+  const set = (v) => { for (const b of box.children) b.classList.toggle("on", b.dataset.v === String(v)); };
+  for (const [v, label] of options) {
+    const b = el("button", {type: "button", text: label, role: "radio"});
+    b.dataset.v = String(v);
+    b.addEventListener("click", () => { set(v); onchange(v); });
+    box.appendChild(b);
+  }
+  set(value);
+  box.setValue = set;
+  box.setDisabled = (vals) => { for (const b of box.children) b.disabled = vals.includes(b.dataset.v); };
+  if (opts && opts.cls) box.classList.add(opts.cls);
+  return box;
+}
+function select(options, value, onchange) {
+  const s = el("select", {class: "select"});
+  for (const [v, label] of options) { const o = el("option", {value: v, text: label}); if (String(v) === String(value)) o.selected = true; s.appendChild(o); }
+  s.addEventListener("change", () => onchange(s.value));
+  return s;
+}
+function toggle(label, checked, onchange) {
+  const input = el("input", {type: "checkbox"});
+  input.checked = !!checked;
+  input.addEventListener("change", () => onchange(input.checked));
+  const t = el("label", {class: "toggle"}, input, el("span", {class: "sw"}), el("span", {text: label}));
+  t.input = input;
+  return t;
+}
+function field(label, ...kids) { return el("div", {class: "field"}, el("div", {class: "label", text: label}), ...kids); }
+function toast(text, bad) {
+  const t = el("div", {class: "toast" + (bad ? " bad" : ""), text});
+  document.getElementById("toasts").appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+async function call(name, ...args) {
+  try { return await API[name](...args); }
+  catch (e) { console.error(name, e); toast("Petit souci : " + (e && e.message ? e.message : name), true); return null; }
+}
+/* Une couleur par famille d'outils : on se repère d'un coup d'œil. [couleur, survol, fond doux, texte, icône sur fond sombre] */
+const FAM = {
+  download: ["#6a45f5", "#5733e6", "#efeaff", "#4b2bd6", "#a58bff"],
+  convert:  ["#2563eb", "#1d4fd8", "#e5eeff", "#1e47c2", "#7aa5ff"],
+  video:    ["#e5407f", "#cf2f6d", "#ffe7f0", "#b8215a", "#ff8db8"],
+  audio:    ["#f2702a", "#db5f1c", "#fff0e5", "#b04a10", "#ffab7a"],
+  image:    ["#0ea5bf", "#0b8ea5", "#dff6fa", "#0a6f82", "#6fdcef"],
+  pdf:      ["#e5484d", "#cc3a3f", "#ffe8e9", "#b02a2f", "#ff9a9d"],
+  files:    ["#1fa971", "#178f5f", "#dff5ea", "#11704a", "#6fe0ad"],
+  "3d":     ["#c98a0a", "#b07806", "#fff3d6", "#865a00", "#f5c451"],
+  utils:    ["#64748b", "#556274", "#eef1f5", "#3e4a5c", "#b4c0d2"],
+  library:  ["#6a45f5", "#5733e6", "#efeaff", "#4b2bd6", "#a58bff"],
+};
+function famColor(id) { return (FAM[id] || FAM.download)[0]; }
+function setAccent(id) {
+  const f = FAM[id] || FAM.download, r = document.documentElement.style;
+  r.setProperty("--accent", f[0]); r.setProperty("--accent-h", f[1]); r.setProperty("--accent-soft", f[2]); r.setProperty("--accent-ink", f[3]);
+}
+const PAGE_FAM = {download: "download", convert: "convert", upscale: "video"};
+function famIcon(id) { return ({download: "download", convert: "convert", video: "spark", audio: "audio", image: "image",
+  pdf: "pdf", files: "files", "3d": "3d", utils: "utils", library: "library"})[id] || "plus"; }
+const NAV_FAM = {download: "download", convert: "convert", upscale: "video", "soon:audio": "audio", "soon:image": "image",
+  "soon:pdf": "pdf", "soon:files": "files", "soon:3d": "3d", "soon:utils": "utils"};
+
+/* ---------------------------------------------------------------- navigation */
+const NAV = [
+  ["home", "Accueil", "home"], ["tasks", "Tâches", "tasks"],
+  ["-", "OUTILS"],
+  ["download", "Télécharger", "download"], ["convert", "Convertir", "convert"], ["upscale", "Vidéo", "video"],
+  ["soon:audio", "Audio", "audio"], ["soon:image", "Image", "image"], ["soon:pdf", "Documents et PDF", "pdf"],
+  ["soon:files", "Fichiers", "files"], ["soon:3d", "3D", "3d"], ["soon:utils", "Utilitaires", "utils"],
+  ["-", ""],
+  ["library", "Bibliothèque", "library"], ["settings", "Paramètres", "settings"],
+];
+function renderSide() {
+  const side = document.getElementById("side");
+  side.textContent = "";
+  const mark = el("div", {class: "mark"}); mark.appendChild(logo(32, "#ffffff", "#6a45f5"));
+  side.appendChild(el("div", {class: "brand"}, mark, el("div", null, el("b", {text: BOOT.app}), el("span", {text: "Ta boîte à outils"}))));
+  for (const [id, label, ic] of NAV) {
+    if (id === "-") { side.appendChild(el("div", {class: "side-label", text: label})); continue; }
+    const b = el("button", {class: "nav", type: "button"});
+    b.dataset.page = id;
+    const dot = el("span", {class: "dot"}); dot.appendChild(icon(ic, 18, NAV_FAM[id] ? FAM[NAV_FAM[id]][4] : null));
+    b.append(dot, el("span", {text: label}));
+    if (id === "tasks") b.appendChild(el("span", {class: "badge hidden", id: "taskBadge"}));
+    b.addEventListener("click", () => go(id));
+    side.appendChild(b);
+  }
+  side.appendChild(el("div", {class: "side-card"}, el("b", {id: "sideStatus", text: "Démarrage…"}),
+    el("span", {id: "sideEnv", text: ""}), el("span", {text: "Version " + BOOT.version})));
+}
+function go(page, sub) {
+  if (page.startsWith("soon:")) { PAGE = "home"; SAVED.homeFamily = page.slice(5); page = "home"; }
+  PAGE = page;
+  setAccent(PAGE_FAM[page] || "download");
+  for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", !!(b.dataset.page === page ||
+    (page === "home" && SAVED.homeFamily && b.dataset.page === "soon:" + SAVED.homeFamily)));
+  const root = document.getElementById("page");
+  root.textContent = "";
+  VIEW = PAGES[page] ? PAGES[page](root, sub) : PAGES.home(root);
+  document.getElementById("main").scrollTop = 0;
+  if (ST && VIEW && VIEW.update) VIEW.update(ST);
+  if (SAVED.homeFamily && page === "home") {
+    const t = document.getElementById("fam-" + SAVED.homeFamily);
+    if (t) setTimeout(() => t.scrollIntoView({behavior: "smooth", block: "start"}), 30);
+  }
+  SAVED.homeFamily = null;
+}
+
+/* ---------------------------------------------------------------- tâches (ligne réutilisable) */
+const STATE_PILL = {running: ["run", "En cours"], queued: ["wait", "En attente"], paused: ["pause", "En pause"],
+  stopped: ["pause", "Mis de côté"], done: ["ok", "Terminé"], error: ["bad", "Échec"], cancelled: ["wait", "Annulé"]};
+const ACT_LABEL = {pause: ["Pause", "pause"], resume: ["Reprendre", "resume"], stop: ["Reprendre plus tard", "stop"],
+  cancel: ["Annuler", "cancel"], retry: ["Réessayer", "retry"], open: ["Ouvrir", "open"], folder: ["Dossier", "folder"],
+  clear: ["Retirer", "clear"]};
+function taskRow(t) {
+  const row = el("div", {class: "task"});
+  const F = FAM[t.family] || FAM.download;
+  row.style.cssText = `--accent:${F[0]};--accent-soft:${F[2]};--accent-ink:${F[3]}`;
+  const ic = el("div", {class: "ticon", style: "background:" + famColor(t.family)}); ic.appendChild(icon(famIcon(t.family), 20));
+  const title = el("div", {class: "title"}), pct = el("div", {class: "pct"});
+  const pop = el("div", {class: "pop", role: "tooltip"});
+  const resB = el("span", {class: "resinfo hidden", tabindex: "0", "aria-label": "Ressources utilisées"}, icon("chip", 15), pop);
+  const bar = el("div", {class: "bar"}, el("i"));
+  const meta = el("div", {class: "meta"});
+  const acts = el("div", {class: "acts"});
+  row.append(ic, el("div", {class: "body"}, el("div", {class: "top"}, title, el("div", {class: "row", style: "gap:8px;flex:none;flex-wrap:nowrap"}, resB, pct)), bar, meta), acts);
+  row.update = (t) => {
+    title.textContent = t.title; title.title = t.title;
+    const live = t.state === "running" || t.state === "paused" || t.state === "stopped" || t.state === "queued";
+    pct.textContent = live ? Math.round(t.progress) + " %" : "";
+    bar.classList.toggle("hidden", !live);
+    bar.classList.toggle("paused", t.state !== "running");
+    bar.firstChild.style.width = Math.max(0, Math.min(100, t.progress)) + "%";
+    resB.classList.toggle("hidden", !t.res);
+    if (t.res) {
+      pop.textContent = "";
+      pop.appendChild(el("div", {class: "pop-t", text: "Ressources en temps réel"}));
+      const rows = [["Processeur", t.res.cpu], ["Mémoire (RAM)", t.res.ram], ["Disque", t.res.disk]];
+      if (t.res.gpu) rows.push(["Carte graphique", t.res.gpu], ["Mémoire vidéo", t.res.vram], ["Température", t.res.temp]);
+      for (const [k, v] of rows) pop.appendChild(el("div", {class: "pop-r"}, el("span", {text: k}), el("b", {text: v})));
+      if (t.res.gpu_name) pop.appendChild(el("div", {class: "pop-f", text: t.res.gpu_name}));
+      const m = ST && ST.machine;
+      if (m && m.cpu) pop.appendChild(el("div", {class: "pop-f", text: `Tout le PC : processeur ${m.cpu} · RAM ${m.ram}`}));
+    }
+    meta.textContent = "";
+    const [cls, lab] = STATE_PILL[t.state] || ["wait", t.state];
+    meta.appendChild(el("span", {class: "pill " + cls, text: lab}));
+    const bits = [];
+    if (t.state === "running" && t.eta) bits.push(["Reste ", t.eta]);
+    if (t.speed) bits.push(["", t.speed]);
+    for (const [a, b] of bits) meta.appendChild(el("span", null, a, el("b", {text: b})));
+    const info = t.state === "error" ? (t.error || t.status) : (t.status || t.sub);
+    if (info) meta.appendChild(el("span", {text: info}));
+    const key = t.actions.join(",");
+    if (acts.dataset.k !== key) {
+      acts.dataset.k = key; acts.textContent = "";
+      for (const a of t.actions) {
+        const [l, ic2] = ACT_LABEL[a] || [a, "plus"];
+        const b = btn(a === "stop" || a === "resume" || a === "retry" || a === "open" ? l : "", {cls: "sm" + (a === "cancel" ? " danger" : ""), icon: ic2, title: l},
+          async () => { b.disabled = true; await call("task_action", t.id, a); b.disabled = false; poll(); });
+        if (!b.textContent) b.classList.add("iconbtn");
+        acts.appendChild(b);
+      }
+    }
+  };
+  row.update(t);
+  return row;
+}
+function taskList(filter, emptyText, limit) {
+  const box = el("div", {class: "tasks"});
+  const rows = new Map();
+  const empty = el("div", {class: "empty", text: emptyText || "Rien en cours."});
+  box.appendChild(empty);
+  box.update = (st) => {
+    let items = st.tasks.filter(filter || (() => true));
+    if (limit) items = items.slice(0, limit);
+    const seen = new Set();
+    items.forEach((t, i) => {
+      seen.add(t.id);
+      let r = rows.get(t.id);
+      if (!r) { r = taskRow(t); rows.set(t.id, r); } else r.update(t);
+      if (box.children[i] !== r) box.insertBefore(r, box.children[i] || null);
+    });
+    for (const [id, r] of rows) if (!seen.has(id)) { r.remove(); rows.delete(id); }
+    empty.classList.toggle("hidden", items.length > 0);
+    if (!items.length && empty.parentNode !== box) box.appendChild(empty);
+  };
+  return box;
+}
+function statsBlock() {
+  const a = el("b", {text: "0"}), b = el("b", {text: "0"}), c = el("b", {text: "0 Mo/s"});
+  const box = el("div", {class: "stats"},
+    el("div", {class: "stat"}, el("span", {text: "En cours"}), a),
+    el("div", {class: "stat"}, el("span", {text: "En attente ou en pause"}), b),
+    el("div", {class: "stat dark"}, el("span", {text: "Vitesse totale"}), c));
+  const speedCard = c.parentNode;
+  box.update = (st) => {
+    const busy = st.stats.running + st.stats.waiting + st.stats.paused > 0;
+    box.classList.toggle("hidden", !busy);
+    a.textContent = st.stats.running; b.textContent = st.stats.waiting + st.stats.paused; c.textContent = st.stats.speed;
+    const dl = st.tasks.some((t) => t.family === "download" && t.state === "running");
+    speedCard.classList.toggle("hidden", !dl);
+    box.style.gridTemplateColumns = dl ? "" : "repeat(2,minmax(0,1fr))";
+  };
+  return box;
+}
+
+/* ---------------------------------------------------------------- pages */
+const PAGES = {};
+
+PAGES.home = (root) => {
+  const q = el("input", {placeholder: "Rechercher un outil…", "aria-label": "Rechercher un outil"});
+  const sbox = el("label", {class: "search-tools"}, icon("search", 18), q);
+  root.appendChild(el("div", {class: "head"},
+    el("div", null, el("h1", {text: "Tous les outils"}), el("p", {class: "sub", text: "Glisse un fichier n'importe où sur la fenêtre : Moby te propose quoi en faire."})), sbox));
+  const tasks = taskList((t) => !["done", "cancelled", "error"].includes(t.state), "", 4);
+  const tasksInfo = el("span", {class: "muted", style: "font-size:13px"});
+  const tasksBox = el("section", {class: "col hidden", style: "gap:12px"},
+    el("div", {class: "row", style: "align-items:baseline"}, el("h2", {text: "Tâches en cours"}), tasksInfo, el("div", {class: "spacer"}),
+      btn("Tout voir", {cls: "sm"}, () => go("tasks"))), el("div", {class: "card tight"}, tasks));
+  root.appendChild(tasksBox);
+  const cards = [];
+  for (const f of BOOT.catalog) {
+    const dot = el("div", {class: "dot", style: "background:" + famColor(f.id)}); dot.appendChild(icon(famIcon(f.id), 17));
+    const tools = el("div", {class: "tools"});
+    for (const t of f.tools) {
+      const b = el("button", {class: "tool" + (t.page ? "" : " soon"), type: "button", style: "--fc:" + FAM[f.id][2] + ";--fi:" + FAM[f.id][3]},
+        el("b", null, t.name, t.page ? null : el("i", {class: "soon-tag", text: "Bientôt"})), el("span", {text: t.desc}));
+      b.dataset.q = (f.name + " " + t.name + " " + t.desc).toLowerCase();
+      if (t.page) b.addEventListener("click", () => go(t.page === "search" || t.page === "history" ? "download" : t.page, t.page));
+      else b.addEventListener("click", () => toast(t.name + " arrive très bientôt."));
+      tools.appendChild(b);
+    }
+    const ready = f.tools.filter((t) => t.page).length;
+    const card = el("section", {class: "card fam", id: "fam-" + f.id}, el("div", {class: "fam-head"}, dot, el("h2", {text: f.name}),
+      el("span", {class: "muted", style: "font-size:13px", text: `${f.tools.length} outil${f.tools.length > 1 ? "s" : ""}` + (ready && ready < f.tools.length ? ` · ${ready} prêt${ready > 1 ? "s" : ""}` : "")})), tools);
+    card.weight = 70 + Math.ceil(f.tools.length / 2) * 64;
+    cards.push(card);
+  }
+  const masonry = el("div", {class: "masonry"});
+  root.appendChild(masonry);
+  // Colonnes équilibrées (comme sur la maquette) : chaque carte va dans la colonne la moins haute, sans trou.
+  function layout() {
+    const n = masonry.clientWidth > 1180 ? 3 : 2;
+    const visible = cards.filter((c) => !c.classList.contains("hidden"));
+    if (masonry.dataset.n === String(n) && masonry.dataset.v === visible.map((c) => c.id).join()) return;
+    masonry.dataset.n = n; masonry.dataset.v = visible.map((c) => c.id).join();
+    masonry.textContent = "";
+    const cols = Array.from({length: n}, () => { const c = el("div", {class: "mcol"}); c.h = 0; masonry.appendChild(c); return c; });
+    for (const card of visible) {
+      const tgt = cols.reduce((a, b) => (b.h < a.h ? b : a));
+      tgt.appendChild(card); tgt.h += card.weight;
+    }
+  }
+  layout();
+  const ro = new ResizeObserver(layout); ro.observe(masonry);
+  q.addEventListener("input", () => {
+    const v = q.value.trim().toLowerCase();
+    for (const c of cards) {
+      let any = false;
+      for (const b of c.querySelectorAll(".tool")) { const ok = !v || b.dataset.q.includes(v); b.classList.toggle("hidden", !ok); any = any || ok; }
+      c.classList.toggle("hidden", !any);
+    }
+    layout();
+  });
+  return {update: (st) => {
+    tasks.update(st);
+    const live = st.tasks.filter((t) => !["done", "cancelled", "error"].includes(t.state));
+    tasksBox.classList.toggle("hidden", !live.length);
+    const run = live.filter((t) => t.state === "running").length, kept = live.filter((t) => ["paused", "stopped"].includes(t.state)).length;
+    tasksInfo.textContent = [run ? `${run} en cours` : "", kept ? `${kept} en pause ou mise${kept > 1 ? "s" : ""} de côté` : "",
+      st.stats.speed !== "0 Mo/s" && run ? st.stats.speed : ""].filter(Boolean).join(" · ");
+  }};
+};
+
+PAGES.tasks = (root) => {
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Tâches"}),
+    el("p", {class: "sub", text: "Mets en pause, reprends plus tard (même un autre jour) ou annule. Ce qui tourne à la fermeture est gardé."})),
+    btn("Retirer les terminées", {icon: "clear"}, async () => { await call("download_clear"); poll(); })));
+  const stats = statsBlock();
+  const live = taskList((t) => !["done", "error", "cancelled"].includes(t.state), "Rien en cours.");
+  const done = taskList((t) => ["done", "error", "cancelled"].includes(t.state), "Rien de terminé pour l'instant.");
+  root.append(stats, el("div", {class: "card"}, el("h2", {text: "En cours et en attente", style: "margin-bottom:12px"}), live),
+    el("div", {class: "card"}, el("h2", {text: "Terminées", style: "margin-bottom:12px"}), done));
+  return {update: (st) => { stats.update(st); live.update(st); done.update(st); }};
+};
+
+/* ---- Télécharger */
+PAGES.download = (root, sub) => {
+  const tab = sub === "search" || sub === "history" ? sub : (SAVED.dlTab || "links");
+  SAVED.dlTab = tab;
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Télécharger"}),
+    el("p", {class: "sub", text: "Colle un ou plusieurs liens : YouTube, Instagram, TikTok, X, Vimeo, SoundCloud…"}))));
+  const tabs = el("div", {class: "tabs"});
+  const body = el("div", {class: "col", style: "gap:22px"});
+  let inner = null;
+  for (const [id, label] of [["links", "Liens"], ["search", "Rechercher"], ["history", "Historique"]]) {
+    const b = el("button", {type: "button", text: label, class: id === tab ? "on" : ""});
+    b.addEventListener("click", () => { SAVED.dlTab = id; for (const x of tabs.children) x.classList.toggle("on", x === b); show(id); });
+    tabs.appendChild(b);
+  }
+  root.append(tabs, body);
+  function show(id) { body.textContent = ""; inner = ({links: dlLinks, search: dlSearch, history: dlHistory})[id](body); if (ST && inner.update) inner.update(ST); }
+  show(tab);
+  return {update: (st) => inner && inner.update && inner.update(st)};
+};
+
+function dlOptions(onChange, dark) {
+  const s = BOOT.settings;
+  const o = {kind: s.last_kind || "video", afmt: s.last_audio_fmt || "MP3", vfmt: s.last_video_fmt || "MP4",
+    quality: s.last_quality || "max", compat: s.compat_editing !== false};
+  const fmtBox = el("div");
+  const qual = select(Object.entries(BOOT.qualities), o.quality, (v) => { o.quality = v; });
+  const compat = toggle("Compatible montage (H.264 + AAC)", o.compat, (v) => { o.compat = v; });
+  const qualField = field("Qualité", qual);
+  function drawFmt() {
+    fmtBox.textContent = "";
+    const list = o.kind === "audio" ? BOOT.audio_formats : BOOT.video_formats;
+    const cur = o.kind === "audio" ? o.afmt : o.vfmt;
+    fmtBox.appendChild(seg(list.map((f) => [f, f]), list.includes(cur) ? cur : list[0], (v) => { if (o.kind === "audio") o.afmt = v; else o.vfmt = v; refresh(); }));
+    refresh();
+  }
+  function refresh() {
+    qualField.classList.toggle("hidden", o.kind === "audio");
+    compat.classList.toggle("hidden", o.kind === "audio");
+    compat.input.disabled = o.vfmt === "WebM";
+    if (onChange) onChange(o);
+  }
+  const kind = seg(Object.entries(BOOT.kinds), o.kind, (v) => { o.kind = v; drawFmt(); });
+  drawFmt();
+  const row = el("div", {class: "row", style: "gap:22px;align-items:flex-end"}, field("Type", kind), field("Format", fmtBox), qualField,
+    el("div", {style: "padding-bottom:10px"}, compat));
+  o.row = row;
+  o.fmt = () => (o.kind === "audio" ? o.afmt : o.vfmt);
+  return o;
+}
+
+function dlLinks(body) {
+  const input = el("input", {class: "input grow", placeholder: "https://…  (tu peux en coller plusieurs, un par ligne ou séparés par des espaces)", "aria-label": "Liens"});
+  const info = el("div", {class: "info"});
+  const o = dlOptions();
+  const add = async () => {
+    const n = await call("download_add", input.value, o.kind, o.fmt(), o.quality, o.compat);
+    if (n) { input.value = ""; info.textContent = n > 1 ? `${n} téléchargements ajoutés.` : "Téléchargement ajouté."; poll(); }
+    else info.textContent = "Aucun lien valide (il doit commencer par http).";
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+  const paste = btn("Coller", {cls: "light", icon: "paste"}, async () => { const t = await call("clipboard_paste"); if (t) { input.value = t.trim(); input.focus(); } });
+  const analyze = btn("Analyser", {cls: "light", icon: "eye"}, async () => {
+    const u = input.value.trim().split(/\s+/)[0];
+    info.textContent = "Analyse…";
+    const r = await call("download_analyze", u);
+    if (!r) return;
+    info.textContent = r.ok ? [r.title, r.uploader, r.duration, r.max ? "jusqu'en " + r.max : "", r.site].filter(Boolean).join("  ·  ") : r.text;
+  });
+  const go1 = btn("Télécharger", {cls: "dark", icon: "download"}, add);
+  body.appendChild(el("div", {class: "hero"}, el("div", {class: "row"}, input, paste, analyze, go1), o.row, info));
+  const head = el("div", {class: "row", style: "margin-bottom:12px"}, el("h2", {text: "Téléchargements"}), el("div", {class: "spacer"}),
+    btn("Ouvrir le dossier", {cls: "sm", icon: "folder"}, () => call("open_download_dir")),
+    btn("Retirer les terminés", {cls: "sm", icon: "clear"}, async () => { await call("download_clear"); poll(); }));
+  const stats = statsBlock();
+  const list = taskList((t) => t.family === "download", "Les téléchargements apparaîtront ici, avec le temps restant.");
+  body.append(stats, el("div", {class: "card"}, head, list));
+  setTimeout(() => input.focus(), 50);
+  return {update: (st) => { stats.update(st); list.update(st); }};
+}
+
+function dlSearch(body) {
+  const S = SAVED.search || (SAVED.search = {mode: "videos", items: [], title: "", ctx: null, sel: new Set(), q: "", stack: []});
+  const input = el("input", {class: "input grow", placeholder: "Une recherche, ou le lien d'une chaîne / playlist", value: S.q});
+  const mode = seg([["videos", "Vidéos"], ["channels", "Chaînes"]], S.mode, (v) => { S.mode = v; });
+  const title = el("h2"), backB = btn("", {cls: "sm iconbtn", icon: "back", title: "Retour"}, () => { const p = S.stack.pop(); if (p) { Object.assign(S, p); draw(); } });
+  const tabsBox = el("div", {class: "row"});
+  const grid = el("div", {class: "results"});
+  const more = btn("Charger la suite", {cls: "sm"}, async () => {
+    more.disabled = true;
+    const r = await call("open_list", S.ctx.url, S.ctx.kind === "channel" ? "playlist" : S.ctx.kind, S.ctx.tab, S.ctx.next);
+    more.disabled = false;
+    if (r) { S.items = S.items.concat(r.items); S.ctx.next = r.ctx.next; S.ctx.more = r.ctx.more; draw(); }
+  });
+  const o = dlOptions();
+  const count = el("b");
+  const dock = el("div", {class: "dockbar"}, count, el("div", {class: "spacer"}),
+    btn("Tout sélectionner", {cls: "sm"}, () => { for (const it of S.items) if (it.kind === "video") S.sel.add(it.url); draw(); }),
+    btn("Aucun", {cls: "sm"}, () => { S.sel.clear(); draw(); }),
+    btn("Télécharger la sélection", {cls: "primary", icon: "download"}, async () => {
+      const ents = S.items.filter((it) => S.sel.has(it.url));
+      const n = await call("search_download", ents, o.kind, o.fmt(), o.quality);
+      if (n) { toast(`${n} téléchargement${n > 1 ? "s" : ""} ajouté${n > 1 ? "s" : ""}.`); S.sel.clear(); draw(); poll(); }
+    }));
+  const status = el("p", {class: "muted"});
+  async function run(fn, ...args) {
+    status.textContent = "Recherche…"; grid.textContent = "";
+    const r = await call(fn, ...args);
+    status.textContent = "";
+    if (!r) return;
+    S.items = r.items; S.title = r.title; S.ctx = r.ctx; S.sel = new Set();
+    if (S.ctx) S.ctx.tab = args[2] || "videos";
+    if (!r.items.length) status.textContent = "Aucun résultat.";
+    draw();
+  }
+  const searchNow = () => { S.q = input.value.trim(); if (!S.q) return; S.stack = []; run("search", S.q, S.mode); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") searchNow(); });
+  body.appendChild(el("div", {class: "hero"}, el("div", {class: "row"}, input, mode, btn("Rechercher", {cls: "dark", icon: "search"}, searchNow)), o.row));
+  body.append(el("div", {class: "row"}, backB, title, el("div", {class: "spacer"}), tabsBox), status, grid, more, dock);
+  function openEntry(it) {
+    S.stack.push({items: S.items, title: S.title, ctx: S.ctx, sel: S.sel});
+    run("open_list", it.url, it.kind, "videos", 1);
+  }
+  function draw() {
+    title.textContent = S.title || "";
+    backB.classList.toggle("hidden", !S.stack.length);
+    tabsBox.textContent = "";
+    if (S.ctx && S.ctx.kind === "channel") {
+      tabsBox.appendChild(seg([["videos", "Vidéos"], ["shorts", "Shorts"], ["streams", "Directs"], ["playlists", "Playlists"]], S.ctx.tab || "videos", (v) => {
+        const keep = S.stack.slice(); const url = S.ctx.web; run("open_list", url.replace(/\/(videos|shorts|streams|playlists)\/?$/, ""), "channel", v, 1).then(() => { S.stack = keep; draw(); });
+      }));
+      tabsBox.appendChild(btn("Sur le web", {cls: "sm", icon: "external"}, () => call("open_web", S.ctx.web)));
+    }
+    grid.textContent = "";
+    const want = [];
+    for (const it of S.items) {
+      const img = el("img", {alt: ""});
+      const th = el("div", {class: "thumb"});
+      if (THUMBS[it.thumb]) img.src = THUMBS[it.thumb]; else if (it.thumb) want.push(it.thumb);
+      img.dataset.u = it.thumb || "";
+      th.appendChild(img);
+      const card = el("div", {class: "res" + (S.sel.has(it.url) ? " sel" : "") + (it.kind === "channel" ? " round" : ""), tabindex: "0"}, th,
+        el("div", {class: "info"}, el("b", {text: it.title}), el("span", {text: [it.channel, it.meta].filter(Boolean).join(" · ")})));
+      if (it.kind === "video") { const c = el("div", {class: "check"}); c.appendChild(icon("check", 14)); card.appendChild(c); }
+      else card.appendChild(el("div", {class: "kindtag", text: it.kind === "channel" ? "Chaîne" : "Playlist"}));
+      card.addEventListener("click", () => {
+        if (it.kind !== "video") return openEntry(it);
+        if (S.sel.has(it.url)) S.sel.delete(it.url); else S.sel.add(it.url);
+        card.classList.toggle("sel", S.sel.has(it.url)); count.textContent = selText();
+      });
+      grid.appendChild(card);
+    }
+    more.classList.toggle("hidden", !(S.ctx && S.ctx.more));
+    count.textContent = selText();
+    dock.classList.toggle("hidden", !S.items.some((i) => i.kind === "video"));
+    if (want.length) loadThumbs(want, grid);
+  }
+  const selText = () => `${S.sel.size} sélectionnée${S.sel.size > 1 ? "s" : ""}`;
+  draw();
+  return {};
+}
+const THUMBS = {};
+async function loadThumbs(urls, scope) {
+  for (let i = 0; i < urls.length; i += 12) {
+    const got = await call("thumbs", urls.slice(i, i + 12));
+    if (!got) return;
+    Object.assign(THUMBS, got);
+    for (const img of scope.querySelectorAll("img[data-u]")) if (!img.src && THUMBS[img.dataset.u]) img.src = THUMBS[img.dataset.u];
+  }
+}
+
+function dlHistory(body) {
+  const H = {q: "", flt: "all", sel: new Set(), items: []};
+  const q = el("input", {class: "input grow", placeholder: "Chercher dans l'historique"});
+  const flt = seg([["all", "Tout"], ["video", "Vidéos"], ["audio", "Audio"], ["film", "Films"], ["errors", "Échecs"]], "all", (v) => { H.flt = v; load(); });
+  const list = el("div", {class: "list"});
+  const total = el("span", {class: "muted small"});
+  const act = (a) => async () => { if (!H.sel.size) return toast("Sélectionne d'abord une ligne."); await call("history_action", [...H.sel], a); if (a === "remove") load(); if (a === "redownload") { toast("Ajouté aux téléchargements."); poll(); } if (a === "copy") toast("Liens copiés."); };
+  body.append(el("div", {class: "card col"}, el("div", {class: "row"}, q, flt),
+    el("div", {class: "row"}, btn("Ouvrir", {cls: "sm", icon: "open"}, act("open")), btn("Dossier", {cls: "sm", icon: "folder"}, act("folder")),
+      btn("Retélécharger", {cls: "sm", icon: "retry"}, act("redownload")), btn("Copier les liens", {cls: "sm", icon: "copy"}, act("copy")),
+      btn("Retirer", {cls: "sm", icon: "trash"}, act("remove")), el("div", {class: "spacer"}), total,
+      btn("Tout effacer", {cls: "sm danger"}, async () => { if (confirmBox("Effacer tout l'historique ? Les fichiers restent sur le disque.")) { await call("history_clear"); load(); } })),
+    list));
+  let t = null;
+  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { H.q = q.value; load(); }, 200); });
+  async function load() {
+    const r = await call("history_list", H.q, H.flt);
+    if (!r) return;
+    H.items = r.items; H.sel.clear();
+    total.textContent = `${r.items.length} sur ${r.total}`;
+    list.textContent = "";
+    if (!r.items.length) list.appendChild(el("div", {class: "empty", text: "Rien ici pour l'instant."}));
+    for (const e of r.items) {
+      const fam = e.kind === "Audio" ? "audio" : "download";
+      const b = el("div", {class: "badge", style: "background:" + (e.status === "Échec" ? "#c22a49" : famColor(fam))}); b.appendChild(icon(e.status === "Échec" ? "cancel" : famIcon(fam), 17));
+      const row = el("div", {class: "li", tabindex: "0"}, b,
+        el("div", {class: "grow"}, el("b", {text: e.title || e.url}), el("span", {text: [e.date, e.kind, e.fmt, e.size, e.status === "Échec" ? e.error : (e.exists ? "" : "fichier introuvable")].filter(Boolean).join("  ·  ")})));
+      row.addEventListener("click", (ev) => {
+        if (!ev.ctrlKey && !ev.metaKey) { H.sel.clear(); for (const x of list.children) x.classList.remove("sel"); }
+        if (H.sel.has(e.id)) H.sel.delete(e.id); else H.sel.add(e.id);
+        row.classList.toggle("sel", H.sel.has(e.id));
+      });
+      row.addEventListener("dblclick", () => { if (e.exists) call("history_action", [e.id], "open"); });
+      list.appendChild(row);
+    }
+  }
+  load();
+  let rev = -1;
+  return {update: (st) => { if (rev !== -1 && st.history_rev !== rev) load(); rev = st.history_rev; }};
+}
+function confirmBox(text) { return window.confirm(text); }
+
+/* ---- Convertir */
+PAGES.convert = (root) => {
+  const s = BOOT.settings;
+  const o = {fmt: s.conv_fmt || "mp4", quality: s.conv_quality || "Maximale", size: s.conv_size || "Taille d'origine", pdf_one: s.conv_pdf_one !== false};
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Convertir"}),
+    el("p", {class: "sub", text: "Vidéo, audio, image, PDF : glisse tes fichiers sur la fenêtre, choisis le format, c'est parti."}))));
+  const big = el("div", {class: "big"}); big.appendChild(icon("plus", 28));
+  const drop = el("div", {class: "drop", tabindex: "0"}, big, el("div", null, el("h2", {text: "Glisse tes fichiers ici"}),
+    el("p", {class: "muted", style: "margin:4px 0 0", text: "ou clique pour les choisir. Tu peux mélanger vidéos, sons et images."})));
+  drop.addEventListener("click", async () => { const n = await call("convert_pick"); if (n) poll(); });
+  const list = el("div", {class: "list"});
+  const sum = el("span", {class: "muted small"});
+  const clear = btn("Vider", {cls: "sm", icon: "trash"}, async () => { await call("convert_clear"); poll(); });
+  const tiles = el("div", {class: "col", style: "gap:16px"});
+  const tileMap = {};
+  for (const [g, keys] of BOOT.conv_groups) {
+    const color = {Vidéo: "#6a45f5", Audio: "#ff5c7a", Image: "#3fc1d6"}[g] || "#6a45f5";
+    const box = el("div", {class: "ftiles"});
+    for (const k of keys) {
+      const f = BOOT.conv_formats[k];
+      const t = el("button", {class: "ftile", type: "button"}, el("b", {text: f.ext.replace(".", "").toUpperCase()}), el("span", {text: f.label.replace(/^[A-Za-z0-9]+\s*·\s*/, "").replace(/^(MP3|OPUS|JPG|BMP|WebP)$/i, "")}));
+      t.addEventListener("click", () => { o.fmt = k; mark(); });
+      tileMap[k] = t; box.appendChild(t);
+    }
+    tiles.appendChild(el("div", {class: "col", style: "gap:8px"}, el("div", {class: "gtitle"}, el("i", {style: "background:" + color}), g), box));
+  }
+  const mark = () => { for (const [k, t] of Object.entries(tileMap)) t.classList.toggle("on", k === o.fmt); pdfT.classList.toggle("hidden", o.fmt !== "pdf"); };
+  const pdfT = toggle("Un seul PDF avec toutes les images", o.pdf_one, (v) => { o.pdf_one = v; });
+  const qual = seg(BOOT.conv_quality.map((q) => [q, q]), o.quality, (v) => { o.quality = v; });
+  const size = select(BOOT.conv_sizes.map((x) => [x, x]), o.size, (v) => { o.size = v; });
+  const dirTxt = el("span", {class: "muted small", text: s.conv_dir || "À côté de chaque fichier d'origine"});
+  const dirRow = el("div", {class: "row"}, dirTxt, el("div", {class: "spacer"}),
+    btn("Choisir", {cls: "sm", icon: "folder"}, async () => { const d = await call("convert_choose_dir"); BOOT.settings.conv_dir = d; dirTxt.textContent = d || "À côté de chaque fichier d'origine"; }),
+    btn("", {cls: "sm iconbtn", icon: "cancel", title: "À côté des originaux"}, async () => { await call("convert_reset_dir"); BOOT.settings.conv_dir = ""; dirTxt.textContent = "À côté de chaque fichier d'origine"; }));
+  const startB = btn("Convertir", {cls: "primary", icon: "convert"}, async () => {
+    const r = await call("convert_start", {fmt: o.fmt, quality: o.quality, size: o.size, pdf_one: o.pdf_one});
+    if (r && !r.ok) toast(r.text, true); poll();
+  });
+  const openB = btn("Voir les fichiers", {cls: "", icon: "folder"}, () => call("convert_open"));
+  const prog = el("div", {class: "tasks"});
+  const left = el("div", {class: "col", style: "gap:18px"}, drop,
+    el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"}, el("h2", {text: "Fichiers"}), sum, el("div", {class: "spacer"}), clear), list));
+  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Convertir en"}), tiles, pdfT,
+    field("Qualité", qual), field("Taille", size), field("Enregistrer dans", dirRow), prog, el("div", {class: "row"}, startB, openB));
+  root.appendChild(el("div", {class: "grid2", style: "grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)"}, left, right));
+  mark();
+  const rows = [];
+  let lastKey = "";
+  return {update: (st) => {
+    const c = st.convert;
+    const key = c.items.map((i) => i.name + i.state + i.status + Math.round(i.progress)).join("|") + c.running;
+    sum.textContent = c.items.length ? `${c.items.length} fichier${c.items.length > 1 ? "s" : ""}` : "";
+    clear.disabled = c.running;
+    startB.disabled = c.running || !c.items.length;
+    openB.classList.toggle("hidden", !c.items.some((i) => i.out));
+    for (const [k, t] of Object.entries(tileMap)) {
+      const fam = BOOT.conv_formats[k].family;
+      const ok = !c.items.length || c.items.some((i) => i.family === fam || (i.family === "video" && fam === "audio") ||
+        (i.family === "video" && k === "gif") || (i.family === "image" && k === "pdf") || (i.family === "pdf" && fam === "image"));
+      t.disabled = !ok; t.style.opacity = ok ? "" : ".38";
+    }
+    const task = st.tasks.find((t) => t.id === "conv");
+    prog.textContent = ""; if (task && task.state !== "done") prog.appendChild(taskRow(task));
+    if (key === lastKey) return;
+    lastKey = key; list.textContent = "";
+    if (!c.items.length) list.appendChild(el("div", {class: "empty", text: "Aucun fichier pour l'instant."}));
+    c.items.forEach((it, i) => {
+      const fam = it.family === "pdf" ? "pdf" : it.family;
+      const b = el("div", {class: "badge", style: "background:" + famColor(fam === "video" ? "video" : fam)}); b.appendChild(icon(fam === "video" ? "video" : famIcon(fam), 17));
+      const pill = it.state === "done" ? el("span", {class: "pill ok", text: "Terminé"}) : it.state === "error" ? el("span", {class: "pill bad", text: "Échec"}) :
+        it.state === "running" ? el("span", {class: "pill run", text: Math.round(it.progress) + " %"}) : it.state === "skipped" ? el("span", {class: "pill wait", text: "Ignoré"}) : null;
+      const rm = c.running ? null : btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, async () => { await call("convert_remove", [i]); poll(); });
+      const show = it.out ? btn("", {cls: "sm iconbtn ghost", icon: "folder", title: "Afficher"}, () => call("convert_open", i)) : null;
+      list.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: it.name}), el("span", {text: [it.size, it.status].filter(Boolean).join("  ·  ")})), pill, show, rm));
+    });
+    void rows;
+  }, drop: async (paths) => { const n = await call("convert_add_paths", paths); if (n) toast(`${n} fichier${n > 1 ? "s" : ""} ajouté${n > 1 ? "s" : ""}.`); else toast("Ces fichiers ne peuvent pas être convertis.", true); poll(); }};
+};
+
+/* ---- Upscaling */
+PAGES.upscale = (root) => {
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Upscaling IA"}),
+    el("p", {class: "sub", text: "Agrandis une vidéo avec l'IA. Regarde d'abord l'aperçu sur 3 images, règle la finition, puis lance."}))));
+  const U = SAVED.up || (SAVED.up = {path: "", name: ""});
+  const vidList = el("div", {class: "list", style: "max-height:330px;overflow-y:auto"});
+  const chosen = el("div", {class: "muted small"});
+  const pick = btn("Choisir une vidéo…", {cls: "sm", icon: "folder"}, async () => { const r = await call("upscale_pick"); if (r) { U.path = r.path; U.name = r.name; drawVids(); } });
+  let vids = [];
+  function drawVids() {
+    vidList.textContent = "";
+    chosen.textContent = U.path ? "Vidéo : " + U.name : "Choisis une vidéo dans la liste ou sur ton ordinateur.";
+    const all = vids.slice();
+    if (U.path && !all.some((v) => v.path === U.path)) all.unshift({path: U.path, name: U.name, size: ""});
+    if (!all.length) vidList.appendChild(el("div", {class: "empty", text: "Aucune vidéo téléchargée pour l'instant."}));
+    for (const v of all) {
+      const b = el("div", {class: "badge", style: "background:" + famColor("video")}); b.appendChild(icon("video", 17));
+      const row = el("div", {class: "li" + (v.path === U.path ? " sel" : ""), tabindex: "0"}, b, el("div", {class: "grow"}, el("b", {text: v.name}), el("span", {text: v.size})));
+      row.addEventListener("click", () => { U.path = v.path; U.name = v.name; drawVids(); });
+      vidList.appendChild(row);
+    }
+  }
+  call("upscale_videos").then((r) => { vids = r || []; drawVids(); });
+  drawVids();
+
+  const S = {};
+  const info = el("p", {class: "muted small", style: "margin:0"});
+  const extra = el("p", {class: "small", style: "margin:0;color:#9a5b00"});
+  const needB = btn("Installer", {cls: "sm primary hidden", icon: "download"}, async () => { if (needB.dataset.w) { await call("library_install", needB.dataset.w); go("library"); } });
+  const modelBox = el("div"), modelBBox = el("div");
+  const extraRow = el("div", {class: "row hidden"}, extra, needB);
+  const modelsFor = (mode) => BOOT.models.filter((m) => m.kind === mode);
+  const label = (m) => `${m.label}${m.reco ? " (conseillé)" : ""} · ${BOOT.speed_labels[m.speed]}`;
+  function drawModels() {
+    const list = modelsFor(S.mode);
+    const cur = S.mode === "anime" ? S.model_anime : S.model_real;
+    const key = list.some((m) => m.key === cur) ? cur : list[0].key;
+    S.model = key;
+    modelBox.textContent = ""; modelBBox.textContent = "";
+    modelBox.appendChild(select(list.map((m) => [m.key, label(m)]), key, (v) => { S.model = v; if (S.mode === "anime") S.model_anime = v; else S.model_real = v; modelInfo(); }));
+    const curB = S.mode === "anime" ? S.model_b_anime : S.model_b_real;
+    S.model_b = list.some((m) => m.key === curB) ? curB : "";
+    modelBBox.appendChild(select([["", "Aucun"]].concat(list.filter((m) => m.engine === "esrgan").map((m) => [m.key, m.label])), S.model_b, (v) => { S.model_b = v; }));
+    modelInfo();
+  }
+  async function modelInfo() {
+    const r = await call("upscale_model_info", S.mode, S.model);
+    if (!r) return;
+    info.textContent = r.desc; extra.textContent = r.extra;
+    extraRow.classList.toggle("hidden", !r.extra && !r.need);
+    needB.classList.toggle("hidden", !r.need); needB.dataset.w = r.need || "";
+    S.fx_default = r.fx_default;
+  }
+  const modeSeg = el("div"), factorSeg = el("div"), qualSel = el("div"), cleanSel = el("div");
+  call("upscale_settings").then((r) => {
+    if (!r) return;
+    Object.assign(S, r);
+    modeSeg.appendChild(seg(Object.entries(BOOT.up_modes).map(([k, v]) => [k, v.split(" (")[0]]), S.mode, (v) => { S.mode = v; drawModels(); }));
+    factorSeg.appendChild(seg([[2, "× 2"], [3, "× 3"], [4, "× 4"]], S.factor, (v) => { S.factor = Number(v); }));
+    qualSel.appendChild(select(Object.entries(BOOT.out_quality), S.quality, (v) => { S.quality = v; }));
+    cleanSel.appendChild(select(BOOT.cleanup.map((c) => [c, c]), S.clean, (v) => { S.clean = v; }));
+    drawModels();
+  });
+  const opts = () => ({mode: S.mode, model: S.model, model_b: S.model_b, factor: S.factor, clean: S.clean, quality: S.quality, fx: S.fx});
+  const prevB = btn("Aperçu sur 3 images", {cls: "", icon: "eye"}, async () => {
+    if (!U.path) return toast("Choisis d'abord une vidéo.", true);
+    const ok = await call("upscale_preview", U.path, opts()); if (!ok) toast("Un traitement est déjà en cours.", true); poll();
+  });
+  const startB = btn("Lancer l'upscaling", {cls: "primary", icon: "spark"}, async () => {
+    if (!U.path) return toast("Choisis d'abord une vidéo.", true);
+    const ok = await call("upscale_start", U.path, opts()); if (!ok) toast("Un traitement est déjà en cours.", true); poll();
+  });
+  const fxTxt = el("p", {class: "muted small", style: "margin:0"});
+  const prog = el("div", {class: "tasks"});
+  root.appendChild(el("div", {class: "grid2", style: "grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)"},
+    el("div", {class: "card col", style: "align-self:start"}, el("div", {class: "row"}, el("h2", {text: "Vidéo"}), el("div", {class: "spacer"}), pick), chosen, vidList),
+    el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Réglages"}),
+      field("Type d'image", modeSeg), field("Modèle", modelBox), info, extraRow,
+      el("div", {class: "row", style: "gap:18px;align-items:flex-start"}, field("Agrandir", factorSeg), el("div", {class: "grow"}, field("Nettoyage avant IA", cleanSel))),
+      field("Modèle B (mélange, facultatif)", modelBBox), field("Fichier de sortie", qualSel), fxTxt,
+      prog, el("div", {class: "row"}, prevB, startB))));
+  return {update: (st) => {
+    const busy = st.upscale.running;
+    prevB.disabled = startB.disabled = busy;
+    prog.textContent = "";
+    for (const t of st.tasks.filter((t) => t.id === "up" || t.id.startsWith("upk:"))) prog.appendChild(taskRow(t));
+    if (st.upscale.preview_ready) openPreview(U, S);
+    if (S.fx && !fxTxt.dataset.k) { fxTxt.dataset.k = "1"; call("fx_text", S.fx, !!S.model_b).then((t) => { fxTxt.textContent = t ? "Finition : " + t : ""; }); }
+  }, drop: (paths) => {
+    const v = paths.find((p) => /\.(mp4|mkv|mov|webm|avi|m4v|ts|flv|wmv)$/i.test(p));
+    if (v) { U.path = v; U.name = v.split(/[\\/]/).pop(); drawVids(); } else toast("Dépose une vidéo.", true);
+  }};
+};
+
+/* ---- Aperçu : avant / après, finition en direct */
+async function openPreview(U, S) {
+  const meta = await call("preview_meta");
+  if (!meta) return;
+  const ov = document.getElementById("overlay");
+  ov.textContent = ""; ov.hidden = false;
+  const P = {k: 0, zoom: 0, cx: 0.5, cy: 0.5, fx: Object.assign({}, meta.opts.fx)};
+  const imgA = el("img", {alt: "Avant"}), imgB = el("img", {alt: "Après"});
+  const vA = el("div", {class: "pv-view"}, imgA, el("span", {class: "cap", text: `Avant · ${meta.w}×${meta.h}`}));
+  const vB = el("div", {class: "pv-view"}, imgB, el("span", {class: "cap", text: `Après · ${meta.W}×${meta.H} · ${meta.model}`}));
+  const note = el("p", {class: "muted small", style: "margin:0"});
+  const warn = [];
+  if (meta.ai_failed) warn.push("L'IA n'a pas pu tourner : l'aperçu montre un agrandissement simple.");
+  if (meta.b_failed) warn.push("Le modèle B n'a pas pu tourner.");
+  note.textContent = warn.join(" ") || `Environ ${meta.per_frame} s par image, ${meta.frames} images au total. Glisse pour te déplacer, molette pour zoomer.`;
+  const frames = seg(meta.time_labels.map((t, i) => [i, t]), 0, (v) => { P.k = Number(v); render(); });
+  const zoom = seg([[0, "Entier"], [1, "100 %"], [2, "200 %"]], 0, (v) => { P.zoom = Number(v); render(); });
+  const side = el("div", {class: "pv-side"});
+  const close = () => { ov.hidden = true; ov.textContent = ""; };
+  side.appendChild(el("div", {class: "row"}, el("h2", {text: "Finition"}), el("div", {class: "spacer"}), btn("", {cls: "sm iconbtn", icon: "cancel", title: "Fermer"}, close)));
+  side.appendChild(el("p", {class: "muted small", style: "margin:0", text: "Les réglages s'appliquent en direct. Ils seront utilisés pour la vidéo entière."}));
+  const sliders = {};
+  for (const [g, keys] of BOOT.fx_groups) {
+    side.appendChild(el("div", {class: "label", text: g}));
+    for (const k of keys) {
+      const spec = BOOT.fx_specs.find((x) => x.key === k);
+      const out = el("output", {text: String(P.fx[k])});
+      const r = el("input", {type: "range", min: spec.min, max: spec.max, value: P.fx[k], title: spec.help});
+      r.addEventListener("input", () => { P.fx[k] = Number(r.value); out.textContent = r.value; schedule(); });
+      const box = el("div", {class: "slider" + (k === "mixb" && !meta.has_b ? " off" : "")}, el("label", {text: spec.label, title: spec.help}), out, r);
+      if (k === "mixb" && !meta.has_b) r.disabled = true;
+      sliders[k] = [r, out];
+      side.appendChild(box);
+    }
+  }
+  const reset = btn("Valeurs conseillées", {cls: "sm", icon: "retry"}, () => {
+    const d = S.fx_default || {};
+    for (const [k, [r, out]] of Object.entries(sliders)) if (k in d) { P.fx[k] = d[k]; r.value = d[k]; out.textContent = d[k]; }
+    render();
+  });
+  const launch = btn("Lancer sur toute la vidéo", {cls: "primary", icon: "spark"}, async () => {
+    S.fx = Object.assign({}, P.fx);
+    const o = Object.assign({}, meta.opts, {fx: S.fx});
+    const ok = await call("upscale_start", meta.path, o);
+    if (ok) { close(); toast("Upscaling lancé. Tu peux le suivre dans Tâches."); poll(); }
+  });
+  const keep = btn("Garder ces réglages", {cls: ""}, () => { S.fx = Object.assign({}, P.fx); close(); toast("Réglages gardés."); });
+  side.append(el("div", {class: "spacer"}), el("div", {class: "col"}, reset, keep, launch));
+  const main = el("div", {class: "pv-main"}, el("div", {class: "row"}, el("h2", {text: "Aperçu"}), frames, zoom, el("div", {class: "spacer"})), note, el("div", {class: "pv-views"}, vA, vB));
+  ov.appendChild(el("div", {class: "pv"}, main, side));
+  ov.onkeydown = (e) => { if (e.key === "Escape") close(); };
+  let busy = false, again = false, timer = null;
+  function schedule() { clearTimeout(timer); timer = setTimeout(render, 120); }
+  async function render() {
+    if (busy) { again = true; return; }
+    busy = true;
+    const box = vB.getBoundingClientRect();
+    const r = await call("preview_view", P.k, P.zoom, P.cx, P.cy, Math.round(box.width * devicePixelRatio), Math.round(box.height * devicePixelRatio), P.fx);
+    busy = false;
+    if (r && r.before) { imgA.src = r.before; imgB.src = r.after; for (const im of [imgA, imgB]) im.style.width = P.zoom ? (im.naturalWidth / devicePixelRatio) + "px" : ""; }
+    else if (r && r.error) note.textContent = "Aperçu impossible : " + r.error;
+    if (again) { again = false; render(); }
+  }
+  for (const v of [vA, vB]) {
+    let drag = null;
+    v.addEventListener("mousedown", (e) => { if (!P.zoom) return; drag = [e.clientX, e.clientY, P.cx, P.cy]; v.style.cursor = "grabbing"; });
+    window.addEventListener("mouseup", () => { drag = null; v.style.cursor = ""; });
+    v.addEventListener("mousemove", (e) => {
+      if (!drag) return;
+      const s = P.zoom === 2 ? 2 : 1, b = v.getBoundingClientRect();
+      P.cx = Math.min(1, Math.max(0, drag[2] - (e.clientX - drag[0]) / (b.width * 4 * s / 2)));
+      P.cy = Math.min(1, Math.max(0, drag[3] - (e.clientY - drag[1]) / (b.height * 4 * s / 2)));
+      schedule();
+    });
+    v.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const b = v.getBoundingClientRect();
+      if (P.zoom === 0) { P.cx = (e.clientX - b.left) / b.width; P.cy = (e.clientY - b.top) / b.height; }
+      P.zoom = Math.max(0, Math.min(2, P.zoom + (e.deltaY < 0 ? 1 : -1)));
+      zoom.setValue(P.zoom); render();
+    }, {passive: false});
+  }
+  setTimeout(render, 60);
+}
+
+/* ---- Bibliothèque */
+PAGES.library = (root) => {
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Bibliothèque"}),
+    el("p", {class: "sub", text: "Les moteurs et modèles d'IA. Installe seulement ce dont tu as besoin : l'appli reste légère."}))));
+  const engines = el("div", {class: "grid2"});
+  const models = el("div", {class: "list"});
+  const sel = new Set();
+  const dl = btn("Télécharger la sélection", {cls: "primary sm", icon: "download"}, async () => { if (await call("library_download", [...sel])) { sel.clear(); poll(); } else toast("Rien à télécharger (déjà installé ou installation en cours)."); });
+  const del = btn("Supprimer la sélection", {cls: "sm danger", icon: "trash"}, async () => { if (!confirmBox("Supprimer ces modèles du disque ?")) return; if (await call("library_delete", [...sel])) { sel.clear(); load(); } });
+  const prog = el("div", {class: "tasks"});
+  root.append(engines, prog, el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:10px"}, el("h2", {text: "Modèles Real-ESRGAN"}), el("div", {class: "spacer"}), del, dl), models));
+  function engineCard(id, name, desc, installed, sizeNote) {
+    const status = el("span", {class: "pill " + (installed ? "ok" : "wait"), text: installed ? "Installé" : "Pas installé"});
+    const sz = el("span", {class: "muted small"});
+    if (installed) call("library_engine_size", id).then((t) => { sz.textContent = t || ""; });
+    const act = installed ? btn("Supprimer", {cls: "sm danger", icon: "trash"}, async () => { if (confirmBox(`Supprimer ${name} ? Tu pourras le réinstaller plus tard.`)) { await call("library_remove_engine", id); setTimeout(load, 600); } })
+      : btn("Installer", {cls: "sm primary", icon: "download"}, async () => { if (await call("library_install", id)) poll(); });
+    const ic = el("div", {class: "ticon", style: "background:#6a45f5"}); ic.appendChild(icon(id === "seedvr2" ? "spark" : "video", 20));
+    return el("div", {class: "card col"}, el("div", {class: "row"}, ic, el("div", {class: "grow"}, el("h2", {text: name}), el("span", {class: "muted small", text: sizeNote})), status),
+      el("p", {class: "muted", style: "margin:0", text: desc}), el("div", {class: "row"}, sz, el("div", {class: "spacer"}), act));
+  }
+  async function load() {
+    const r = await call("library_state");
+    if (!r) return;
+    engines.textContent = "";
+    engines.append(engineCard("esrgan", "Real-ESRGAN", "Le moteur rapide des modèles d'upscaling (Nomos, UltraSharp…). Fonctionne sur toutes les cartes graphiques.", r.esrgan, "≈ 45 Mo"),
+      engineCard("seedvr2", "SeedVR2", "Le modèle le plus fin, très lent. Tourne dans l'appli, sans ComfyUI à côté. Carte NVIDIA récente conseillée.", r.seedvr2, "≈ 7 Go"));
+    models.textContent = "";
+    for (const m of r.models) {
+      const cb = el("input", {type: "checkbox", "aria-label": m.label});
+      cb.checked = sel.has(m.key);
+      cb.addEventListener("change", () => { if (cb.checked) sel.add(m.key); else sel.delete(m.key); });
+      models.appendChild(el("label", {class: "li"}, cb, el("div", {class: "grow"}, el("b", {text: m.label + (m.reco ? " · conseillé" : "")}),
+        el("span", {text: [m.kind === "anime" ? "Animation" : "Réaliste", m.speed, m.size, m.desc].join("  ·  ")})),
+        el("span", {class: "pill " + (m.installed ? "ok" : "wait"), text: m.installed ? "Installé" : "À télécharger"})));
+    }
+  }
+  load();
+  let wasRunning = false;
+  return {update: (st) => {
+    prog.textContent = "";
+    const t = st.tasks.find((x) => x.id === "inst");
+    if (t) prog.appendChild(el("div", {class: "card"}, taskRow(t)));
+    if (wasRunning && !st.installer.running) { load(); if (st.installer.error) toast(st.installer.error, true); }
+    wasRunning = !!st.installer.running;
+    dl.disabled = del.disabled = !!st.installer.running;
+  }};
+};
+
+/* ---- Paramètres */
+PAGES.settings = (root) => {
+  root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Paramètres"}), el("p", {class: "sub", text: "Dossiers, navigateur, mises à jour."}))));
+  const s = Object.assign({}, BOOT.settings);
+  const save = async (patch) => { const r = await call("settings_set", patch); if (r) { BOOT.settings = r; Object.assign(s, r); } };
+  const dir = el("span", {class: "grow", text: s.download_dir, style: "font-weight:600;word-break:break-all"});
+  const env = el("div", {class: "col small"});
+  const log = el("div", {class: "list", style: "max-height:260px;overflow-y:auto"});
+  const last = el("span", {class: "muted small"});
+  const appUpd = el("span", {style: "font-weight:600"});
+  root.append(
+    el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Téléchargements"}),
+      field("Dossier", el("div", {class: "row"}, dir, btn("Changer", {cls: "sm", icon: "folder"}, async () => { const d = await call("settings_choose_dir"); if (d) { dir.textContent = d; BOOT.settings.download_dir = d; } }),
+        btn("Ouvrir", {cls: "sm", icon: "external"}, () => call("open_download_dir")))),
+      el("div", {class: "row", style: "gap:22px;align-items:flex-end"},
+        field("Cookies du navigateur (vidéos privées ou réservées)", select(BOOT.browsers.map((b) => [b.toLowerCase(), b]), s.browser, (v) => save({browser: v}))),
+        field("Téléchargements en même temps", seg([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], s.max_parallel, (v) => save({max_parallel: Number(v)})))),
+      toggle("Ouvrir le dossier à la fin d'un téléchargement", s.open_folder, (v) => save({open_folder: v})),
+      toggle("Accepter les playlists entières quand je colle un lien", s.allow_playlist, (v) => save({allow_playlist: v}))),
+    el("div", {class: "card col", style: "gap:16px"}, el("div", {class: "row"}, el("h2", {text: "Mises à jour (yt-dlp et FFmpeg)"}), el("div", {class: "spacer"}), last),
+      toggle("Mettre à jour automatiquement", s.auto_update, (v) => save({auto_update: v})),
+      el("div", {class: "row", style: "gap:22px"},
+        field("Vérifier", select(BOOT.intervals.map(([l, h]) => [h, l]), s.update_interval_h, (v) => save({update_interval_h: Number(v)}))),
+        field("Installer", select(BOOT.delays.map(([l, h]) => [h, l]), s.update_delay_h, (v) => save({update_delay_h: Number(v)})))),
+      el("div", {class: "row"}, btn("Vérifier maintenant", {cls: "primary sm", icon: "retry"}, () => { call("updates_check"); toast("Vérification lancée."); }),
+        btn("Revenir à la version précédente", {cls: "sm"}, async () => { const r = await call("updates_rollback"); if (r) toast(r.text, !r.ok); }),
+        btn("Dossier des composants", {cls: "sm", icon: "folder"}, () => call("open_dependencies"))),
+      env, el("div", {class: "label", text: "Journal"}), log),
+    el("div", {class: "card row"}, el("div", {class: "grow col", style: "gap:4px"}, el("h2", {text: BOOT.app + " " + BOOT.version}),
+      appUpd,
+      el("span", {class: "muted small", text: "Moby vérifie s'il existe une nouvelle version à chaque démarrage, puis toutes les 3 heures. Tout se passe sur ton ordinateur : l'interface n'a aucun accès à Internet, seul le moteur télécharge ce que tu lui demandes."})),
+      btn("Rechercher une nouvelle version", {cls: "sm", icon: "retry"}, () => { SAVED.hideUpdate = false; call("app_update_check"); })));
+  async function loadLog() {
+    const r = await call("updates_log");
+    log.textContent = "";
+    if (!r || !r.length) log.appendChild(el("div", {class: "empty", text: "Aucune mise à jour pour l'instant."}));
+    for (const e of r || []) log.appendChild(el("div", {class: "li"}, el("div", {class: "grow"}, el("b", {text: `${e.comp} — ${e.action}`}), el("span", {text: [e.date, e.detail].filter(Boolean).join("  ·  ")}))));
+  }
+  loadLog();
+  let rev = -1;
+  return {update: (st) => {
+    env.textContent = "";
+    const e = st.env;
+    for (const [k, v] of [["yt-dlp", e.ytdlp || "absent"], ["FFmpeg", e.ffmpeg || "absent"], ["Node.js", e.node ? "présent" : "absent (facultatif)"],
+      ["Real-ESRGAN", e.esrgan ? "installé" : "pas installé"], ["SeedVR2", e.seedvr2 ? "installé" : "pas installé"]])
+      env.appendChild(el("span", null, el("b", {text: k + " : "}), v));
+    const u = st.app_update;
+    appUpd.textContent = ({checking: "Recherche d'une nouvelle version…", uptodate: "Tu as la dernière version.",
+      available: `Version ${u.latest} disponible.`, downloading: `Téléchargement de la version ${u.latest}…`,
+      ready: `Version ${u.latest} prête : redémarre pour l'installer.`, error: u.error})[u.state] || "";
+    last.textContent = BOOT.settings.last_update_check ? "Dernière vérification : " + BOOT.settings.last_update_check : "";
+    if (rev !== -1 && rev !== st.update_rev) loadLog();
+    rev = st.update_rev;
+  }};
+};
+
+/* ---------------------------------------------------------------- mise à jour de Moby */
+function updateBanner(u) {
+  let bar = document.getElementById("appUpdate");
+  const show = ["available", "downloading", "ready"].includes(u.state) && !SAVED.hideUpdate;
+  if (!show) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = el("div", {id: "appUpdate", class: "dockbar", style: "position:static;background:#6a45f5;box-shadow:none"});
+    document.getElementById("page").prepend(bar);
+  }
+  const key = u.state + u.latest + (u.state === "downloading" ? Math.round(u.progress) : "") + u.error;
+  if (bar.dataset.k === key) return;
+  bar.dataset.k = key; bar.textContent = "";
+  const mark = el("div", {class: "ticon", style: "background:#ffffff22;width:38px;height:38px"}); mark.appendChild(icon("download", 18));
+  const txt = u.state === "ready" ? `Moby ${u.latest} est prêt : redémarre pour l'installer. Tes tâches en cours seront reprises.`
+    : u.state === "downloading" ? `Téléchargement de Moby ${u.latest}… ${Math.round(u.progress)} %`
+    : `Moby ${u.latest} est disponible (tu as la ${u.current}).`;
+  bar.append(mark, el("div", {class: "grow"}, el("b", {text: txt}), u.error ? el("div", {class: "small", text: u.error}) : null));
+  if (u.state === "available") {
+    if (u.frozen) bar.appendChild(btn("Mettre à jour", {cls: "sm", icon: "download"}, async () => { await call("app_update_install"); poll(); }));
+    else bar.appendChild(el("span", {class: "small", text: "Version de développement : mets à jour avec git."}));
+  }
+  if (u.state === "ready") bar.appendChild(btn("Redémarrer maintenant", {cls: "sm", icon: "retry"}, () => call("app_update_restart")));
+  if (u.state !== "downloading") bar.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Plus tard"}, () => { SAVED.hideUpdate = true; bar.remove(); }));
+}
+
+/* ---------------------------------------------------------------- boucle */
+let polling = false;
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const st = await API.state();
+    ST = st;
+    const n = st.stats.running + st.stats.waiting;
+    const badge = document.getElementById("taskBadge");
+    if (badge) { badge.textContent = n; badge.classList.toggle("hidden", !n); }
+    const ss = document.getElementById("sideStatus");
+    if (ss) ss.textContent = st.updating ? "Mise à jour des composants…" : st.status;
+    const se = document.getElementById("sideEnv");
+    if (se) se.textContent = st.env.ytdlp ? "yt-dlp " + st.env.ytdlp : "";
+    if (st.drop.seq !== LAST_DROP) {
+      const first = LAST_DROP === 0 && st.drop.seq > 0 && !st.drop.paths.length;
+      LAST_DROP = st.drop.seq;
+      if (!first && st.drop.paths.length) {
+        if (!(VIEW && VIEW.drop)) go("convert");
+        if (VIEW && VIEW.drop) VIEW.drop(st.drop.paths);
+      }
+    }
+    if (VIEW && VIEW.update) VIEW.update(st);
+    if (st.app_update.state === "ready" && SAVED.updState !== "ready") SAVED.hideUpdate = false;
+    SAVED.updState = st.app_update.state;
+    updateBanner(st.app_update);
+  } catch (e) { console.error(e); }
+  polling = false;
+}
+
+async function start() {
+  API = window.pywebview.api;
+  BOOT = await API.boot();
+  const st = await API.state();
+  ST = st; LAST_DROP = st.drop.seq;
+  renderSide();
+  go("home");
+  setInterval(poll, 700);
+  document.addEventListener("dragover", (e) => e.preventDefault());
+  document.addEventListener("drop", (e) => e.preventDefault());
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.getElementById("overlay").hidden) { document.getElementById("overlay").hidden = true; document.getElementById("overlay").textContent = ""; } });
+}
+if (window.pywebview && window.pywebview.api && window.pywebview.api.boot) start();
+else window.addEventListener("pywebviewready", start);
+})();

@@ -1,0 +1,94 @@
+name: Compilation Moby
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Outils de compilation
+        run: python -m pip install --upgrade pip -r requirements.txt pyinstaller
+      - name: Vérification du code
+        run: |
+          python -m py_compile outils.py moby.py
+          python moby.py --selftest
+      - name: Compilation de Moby.exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name "Moby" --icon "${{ github.workspace }}\moby.ico"
+          --add-data "${{ github.workspace }}\moby.ico;."
+          --add-data "${{ github.workspace }}\ui;ui"
+          --distpath dist --workpath build --specpath build moby.py
+      - name: Test de l'exe compilé
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\Moby.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content dist\Dependances\selftest.json
+          if ($p.ExitCode -ne 0) { exit 1 }
+      - name: Nom de publication
+        run: Copy-Item dist\Moby.exe Moby-windows.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moby-windows
+          path: Moby-windows.exe
+
+  mac:
+    runs-on: macos-latest          # Mac à puce Apple (M1 et plus récents)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Outils de compilation
+        run: python -m pip install --upgrade pip -r requirements.txt pyinstaller
+      - name: Vérification du code
+        run: |
+          python -m py_compile outils.py moby.py
+          python moby.py --selftest
+      - name: Compilation de Moby.app
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed
+          --name "Moby" --icon "$GITHUB_WORKSPACE/moby.png"
+          --add-data "$GITHUB_WORKSPACE/moby.png:."
+          --add-data "$GITHUB_WORKSPACE/ui:ui"
+          --osx-bundle-identifier fr.volyma.moby
+          --distpath dist --workpath build --specpath build moby.py
+      - name: Test de l'appli compilée
+        run: dist/Moby.app/Contents/MacOS/Moby --selftest
+      - name: Archive zip
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Moby.app Moby-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Moby-mac
+          path: Moby-mac.zip
+
+  publication:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: a
+          merge-multiple: true
+      - name: Empreintes SHA-256 (vérifiées par Moby avant chaque mise à jour)
+        run: cd a && sha256sum Moby-windows.exe Moby-mac.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            a/Moby-windows.exe
+            a/Moby-mac.zip
+            a/SHA256SUMS.txt
+          generate_release_notes: true

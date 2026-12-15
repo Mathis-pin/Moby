@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-build/
+venv/
+
+# Compilation
+build_tmp/
+build/
+dist/
+*.exe
+*.spec
+
+# Données locales : outils téléchargés, modèles IA, réglages et historique personnels
+Dependances/
+Téléchargement/
+
+# Éditeurs et systèmes
+.history/
+.vscode/
+.idea/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# anciennes versions (ViDio+, Volytool), gard�es seulement sur le PC
+vidio.py
+telechargeur.py
+vidio.ico
+build_exe.bat
+lancer_telechargeur.bat
+volytool.py
+volytool.ico
+__pycache__/
+
