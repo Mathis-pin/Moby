@@ -594,6 +594,8 @@ class Core:
                 self._tick = tick
                 if tick % 2 == 0:
                     self.res.sample(self)
+                if tick % 3 == 0:
+                    self.save_tasks()           # la liste sur le disque suit toujours l'état réel
             except Exception as e:
                 log_error(f"ticker: {e}")
             time.sleep(1.0)
@@ -636,8 +638,13 @@ class Core:
         pending = [i.path for i in self.conv.items if i.state in ("queued", "running")]
         if pending and (self.conv.running or self.conv_kept):
             conv = {"paths": pending, "opts": self.conv.opts}
+        data = {"downloads": dls, "convert": conv, "tools": self.tools.saved()}
+        key = json.dumps(data, sort_keys=True, default=str)
+        if key == getattr(self, "_saved_key", None):
+            return
+        self._saved_key = key
         try:
-            write_json(TASKS_PATH, {"downloads": dls, "convert": conv, "tools": self.tools.saved()})
+            write_json(TASKS_PATH, data)
         except Exception as e:
             log_error(f"taches: {e}")
 
