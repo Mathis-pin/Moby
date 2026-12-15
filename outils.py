@@ -40,7 +40,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -58,9 +58,21 @@ else:
 
 # Sur Mac, l'appli (.app) n'écrit rien dans son propre paquet : outils, modèles et réglages vont dans
 # ~/Library/Application Support/Moby, les téléchargements dans ~/Downloads/Moby.
+# Sous Windows, l'appli compilée garde tout dans %LOCALAPPDATA%\Moby : même si l'exe est copié ou retéléchargé
+# ailleurs, il retrouve les mêmes réglages, outils et modèles (rien n'est installé en double).
 if IS_MAC and getattr(sys, "frozen", False):
     DATA_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Moby")
     DOWNLOAD_DEFAULT = os.path.join(os.path.expanduser("~"), "Downloads", "Moby")
+elif IS_WIN and getattr(sys, "frozen", False):
+    DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Moby")
+    DOWNLOAD_DEFAULT = os.path.join(os.path.expanduser("~"), "Downloads", "Moby")
+    _old = os.path.join(ROOT_DIR, "Dependances")          # anciennes versions : données à côté de l'exe
+    if os.path.isdir(_old) and not os.path.isdir(os.path.join(DATA_DIR, "Dependances")):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            shutil.move(_old, os.path.join(DATA_DIR, "Dependances"))
+        except Exception:
+            pass
 else:
     DATA_DIR = ROOT_DIR
     DOWNLOAD_DEFAULT = os.path.join(ROOT_DIR, "Téléchargement")

@@ -1734,12 +1734,13 @@ function updateBanner(u) {
   if (bar.dataset.k === key) return;
   bar.dataset.k = key; bar.textContent = "";
   const mark = el("div", {class: "ticon", style: "background:#ffffff22;width:38px;height:38px"}); mark.appendChild(icon("download", 18));
-  const txt = u.state === "ready" ? `Moby ${u.latest} est prêt : redémarre pour l'installer. Tes tâches en cours seront reprises.`
+  const txt = u.state === "ready" ? (u.installed ? `Moby ${u.latest} est prêt : redémarre pour l'installer. Tes tâches en cours seront reprises.` : "Prêt : Moby va se fermer, s'installer et se rouvrir.")
     : u.state === "downloading" ? `Téléchargement de Moby ${u.latest}… ${Math.round(u.progress)} %`
+    : !u.installed ? "Installe Moby sur ce PC : raccourcis sur le Bureau et dans le menu Démarrer, mises à jour automatiques, jamais en double."
     : `Moby ${u.latest} est disponible (tu as la ${u.current}).`;
   bar.append(mark, el("div", {class: "grow"}, el("b", {text: txt}), u.error ? el("div", {class: "small", text: u.error}) : null));
   if (u.state === "available") {
-    if (u.frozen) bar.appendChild(btn("Mettre à jour", {cls: "sm", icon: "download"}, async () => { await call("app_update_install"); poll(); }));
+    if (u.frozen) bar.appendChild(btn(u.installed ? "Mettre à jour" : "Installer", {cls: "sm", icon: "download"}, async () => { await call("app_update_install"); poll(); }));
     else bar.appendChild(el("span", {class: "small", text: "Version de développement : mets à jour avec git."}));
   }
   if (u.state === "ready") bar.appendChild(btn("Redémarrer maintenant", {cls: "sm", icon: "retry"}, () => call("app_update_restart")));

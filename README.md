@@ -48,11 +48,15 @@ Pour les images, un curseur avant / après montre le résultat sans ouvrir le fi
 ## Installer
 
 1. Va dans [Releases](https://github.com/Mathis-pin/Moby/releases/latest).
-2. **Windows** : télécharge `Moby-windows.exe` et range-le dans le dossier de ton choix (ses composants vont dans un dossier `Dependances` à côté).
+2. **Windows** : télécharge **`Moby-Setup.exe`** et lance-le. Moby s'installe pour ton compte (sans droits administrateur), avec un raccourci sur le Bureau et dans le menu Démarrer. Relancer l'installateur met à jour Moby au même endroit : il n'est jamais installé en double.
    **Mac (puce Apple)** : télécharge `Moby-mac.zip`, décompresse, glisse `Moby.app` dans Applications. Au premier lancement : clic droit → Ouvrir (l'appli n'est pas signée par Apple).
 3. Au premier lancement, Moby installe FFmpeg et yt-dlp (une minute environ).
 
-**Léger** : l'appli fait environ 125 Mo. Les modèles d'IA (de 1 Mo à 3 Go) ne sont pas inclus : ils s'installent en un clic depuis la Bibliothèque, seulement pour les outils dont tu te sers.
+> **Message « Windows a protégé votre ordinateur » ?** Moby n'est pas encore signé numériquement (une signature coûte de 120 à 300 € par an). Clique sur **Informations complémentaires**, puis sur **Exécuter quand même**. Ce message disparaît avec une signature ou quand assez de personnes ont téléchargé l'appli.
+
+`Moby-windows.exe` existe aussi en version portable (un seul fichier, sans installation). Si Moby est déjà installé, il ouvre simplement la version installée.
+
+**Léger** : l'appli fait environ 125 Mo. Les modèles d'IA (de 1 Mo à 3 Go) ne sont pas inclus : ils s'installent en un clic depuis la Bibliothèque, seulement pour les outils dont tu te sers. Réglages, outils et modèles sont rangés au même endroit (`%LOCALAPPDATA%\Moby` sous Windows), quel que soit l'emplacement de l'appli.
 
 **Toujours à jour** : Moby vérifie à chaque démarrage, puis toutes les 3 heures, s'il existe une nouvelle version, et se met à jour en un clic (le fichier est vérifié par son empreinte SHA-256 avant d'être installé).
 

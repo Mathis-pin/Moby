@@ -223,7 +223,13 @@ def fmt_speed(bps):
 # --------------------------------------------------------------------------
 APP_REPO = "Mathis-pin/Moby"      # dépôt public (l'ancien nom ViDio-plus redirige ici)
 APP_CHECK_EVERY = 3 * 3600
-APP_ASSET = "Moby-windows.exe" if IS_WIN else "Moby-mac.zip"
+APP_ASSET = "Moby-Setup.exe" if IS_WIN else "Moby-mac.zip"
+INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "Moby") if IS_WIN else ""
+INSTALLED_EXE = os.path.join(INSTALL_DIR, "Moby.exe") if IS_WIN else ""
+
+
+def is_installed_copy():
+    return IS_WIN and os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))) == os.path.normcase(INSTALL_DIR)
 
 
 def _ver(t):
@@ -257,7 +263,8 @@ class AppUpdater:
             assets = {a.get("name"): a for a in d.get("assets") or []}
             a, sums = assets.get(APP_ASSET), assets.get("SHA256SUMS.txt")
             self.last = time.time()
-            if _ver(tag) > _ver(APP_VERSION) and a and sums:
+            portable = IS_WIN and self.frozen() and not is_installed_copy()
+            if (_ver(tag) > _ver(APP_VERSION) or (portable and _ver(tag) >= _ver(APP_VERSION))) and a and sums:
                 url = a.get("browser_download_url") or ""
                 if not url.lower().startswith(f"https://github.com/{APP_REPO}/releases/download/".lower()):
                     raise ValueError("adresse de téléchargement inattendue")
@@ -311,14 +318,12 @@ class AppUpdater:
             return False
         pid = os.getpid()
         if IS_WIN:
-            exe = sys.executable
             script = os.path.join(os.path.dirname(self.file), "maj.cmd")
             with open(script, "w", encoding="utf-8") as f:
                 f.write("@echo off\r\nchcp 65001 >nul\r\n"
                         f":attente\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto attente)\r\n"
-                        f"move /Y \"{exe}\" \"{exe}.ancien\" >nul\r\n"
-                        f"move /Y \"{self.file}\" \"{exe}\" >nul || move /Y \"{exe}.ancien\" \"{exe}\" >nul\r\n"
-                        f"start \"\" \"{exe}\"\r\n")
+                        f"\"{self.file}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n"
+                        f"start \"\" \"{INSTALLED_EXE}\"\r\n")
             subprocess.Popen(["cmd", "/c", script], creationflags=O.NO_WINDOW | 0x00000008, close_fds=True)
         else:
             app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
@@ -341,6 +346,7 @@ class AppUpdater:
 
     def snapshot(self):
         return {"state": self.state, "latest": self.latest, "current": APP_VERSION, "notes": self.notes,
+                "installed": is_installed_copy() if IS_WIN else True,
                 "progress": round(self.progress, 1), "error": self.error, "frozen": self.frozen(),
                 "size": human_size(self.size) if self.size else ""}
 
@@ -2279,10 +2285,66 @@ def _on_closing():
     return True
 
 
+INSTANCE_PATH = os.path.join(DEP_DIR, "instance.json")
+
+
+def _other_instance():
+    """Moby est-il déjà ouvert ? Si oui, on lui demande de se montrer et on s'arrête là."""
+    import socket
+    d = read_json(INSTANCE_PATH, {})
+    if not d.get("port"):
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(d["port"])), timeout=1.5) as c:
+            c.sendall((d.get("token", "") + "\n").encode())
+            return c.recv(16).startswith(b"ok")
+    except OSError:
+        return False
+
+
+def _instance_server():
+    import socket
+    import secrets
+    token = secrets.token_hex(16)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    write_json(INSTANCE_PATH, {"port": srv.getsockname()[1], "token": token, "pid": os.getpid()})
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+                with c:
+                    c.settimeout(2)
+                    if c.recv(64).decode(errors="replace").strip() == token:
+                        c.sendall(b"ok")
+                        if WINDOW:
+                            try:
+                                WINDOW.restore()
+                                WINDOW.show()
+                                WINDOW.on_top = True
+                                WINDOW.on_top = False
+                            except Exception:
+                                pass
+            except Exception:
+                time.sleep(0.2)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main():
     global CORE, WINDOW
     if "--selftest" in sys.argv:
         return selftest()
+    frozen = getattr(sys, "frozen", False)
+    if frozen and IS_WIN and not is_installed_copy() and os.path.isfile(INSTALLED_EXE):
+        # un exe retéléchargé ou copié ailleurs : on ouvre la copie installée (elle se met à jour toute seule)
+        subprocess.Popen([INSTALLED_EXE], close_fds=True, creationflags=0x00000008)
+        return
+    if _other_instance():
+        return
+    os.makedirs(DEP_DIR, exist_ok=True)
+    _instance_server()
     if "--installer" in sys.argv:
         i = sys.argv.index("--installer")
         what = sys.argv[i + 1] if i + 1 < len(sys.argv) else "seedvr2"

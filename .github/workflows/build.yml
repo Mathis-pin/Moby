@@ -38,12 +38,32 @@ jobs:
           $p = Start-Process -FilePath dist\Moby.exe -ArgumentList "--selftest" -Wait -PassThru
           Get-Content dist\Dependances\selftest.json
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Nom de publication
-        run: Copy-Item dist\Moby.exe Moby-windows.exe
+      - name: Version compilée pour l'installateur (dossier)
+        run: >
+          python -m PyInstaller --noconfirm --onedir --windowed
+          --name "Moby" --icon "${{ github.workspace }}\moby.ico"
+          --add-data "${{ github.workspace }}\moby.ico;."
+          --add-data "${{ github.workspace }}\ui;ui"
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all winrt
+          --distpath dist_dir --workpath build_dir --specpath build_dir moby.py
+      - name: Installateur (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $v = python -c "import re;print(re.search(r'APP_VERSION = \"(.+?)\"', open('outils.py', encoding='utf-8').read()).group(1))"
+          & $iscc "/DMyVer=$v" installer\moby.iss
+          if (-not (Test-Path setup\Moby-Setup.exe)) { exit 1 }
+      - name: Noms de publication
+        run: |
+          Copy-Item dist\Moby.exe Moby-windows.exe
+          Copy-Item setup\Moby-Setup.exe Moby-Setup.exe
       - uses: actions/upload-artifact@v4
         with:
           name: Moby-windows
-          path: Moby-windows.exe
+          path: |
+            Moby-windows.exe
+            Moby-Setup.exe
 
   mac:
     runs-on: macos-latest          # Mac à puce Apple (M1 et plus récents)
@@ -86,10 +106,11 @@ jobs:
           path: a
           merge-multiple: true
       - name: Empreintes SHA-256 (vérifiées par Moby avant chaque mise à jour)
-        run: cd a && sha256sum Moby-windows.exe Moby-mac.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: cd a && sha256sum Moby-Setup.exe Moby-windows.exe Moby-mac.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
+            a/Moby-Setup.exe
             a/Moby-windows.exe
             a/Moby-mac.zip
             a/SHA256SUMS.txt
