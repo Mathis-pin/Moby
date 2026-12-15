@@ -1,4 +1,4 @@
-; Installateur de Moby (Inno Setup) : demande où installer (Program Files par défaut), pour tous ou seulement pour soi.
+﻿; Installateur de Moby (Inno Setup) : demande où installer (Program Files par défaut), pour tous ou seulement pour soi.
 ; Le même AppId à chaque version : relancer l'installateur met à jour Moby au même endroit, jamais en double.
 #ifndef MyVer
   #define MyVer "1.0.0"
