@@ -224,12 +224,35 @@ def fmt_speed(bps):
 APP_REPO = "Mathis-pin/Moby"      # dépôt public (l'ancien nom ViDio-plus redirige ici)
 APP_CHECK_EVERY = 3 * 3600
 APP_ASSET = "Moby-Setup.exe" if IS_WIN else "Moby-mac.zip"
-INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Programs", "Moby") if IS_WIN else ""
-INSTALLED_EXE = os.path.join(INSTALL_DIR, "Moby.exe") if IS_WIN else ""
+APP_GUID = "{6F1B2C3D-8A4E-4F5B-9C7D-1E2F3A4B5C6D}"
+
+
+def install_dir():
+    """Dossier où l'installateur a mis Moby (choisi par l'utilisateur), lu dans le registre de Windows."""
+    if not IS_WIN:
+        return ""
+    import winreg
+    key = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_GUID}_is1"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        for view in (0, winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+            try:
+                with winreg.OpenKey(hive, key, 0, winreg.KEY_READ | view) as k:
+                    loc = winreg.QueryValueEx(k, "InstallLocation")[0]
+                    if loc and os.path.isfile(os.path.join(loc, "Moby.exe")):
+                        return os.path.normpath(loc)
+            except OSError:
+                continue
+    return ""
+
+
+def installed_exe():
+    d = install_dir()
+    return os.path.join(d, "Moby.exe") if d else ""
 
 
 def is_installed_copy():
-    return IS_WIN and os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))) == os.path.normcase(INSTALL_DIR)
+    d = install_dir()
+    return bool(IS_WIN and d and os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))) == os.path.normcase(d))
 
 
 def _ver(t):
@@ -319,11 +342,14 @@ class AppUpdater:
         pid = os.getpid()
         if IS_WIN:
             script = os.path.join(os.path.dirname(self.file), "maj.cmd")
+            target = installed_exe() or sys.executable
             with open(script, "w", encoding="utf-8") as f:
                 f.write("@echo off\r\nchcp 65001 >nul\r\n"
                         f":attente\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto attente)\r\n"
                         f"\"{self.file}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n"
-                        f"start \"\" \"{INSTALLED_EXE}\"\r\n")
+                        f"for /f \"tokens=2,*\" %%a in ('reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{APP_GUID}_is1\" /v InstallLocation 2^>nul ^| find \"InstallLocation\"') do set \"MOBY=%%b\"\r\n"
+                        f"for /f \"tokens=2,*\" %%a in ('reg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{APP_GUID}_is1\" /v InstallLocation 2^>nul ^| find \"InstallLocation\"') do set \"MOBY=%%b\"\r\n"
+                        f"if defined MOBY (start \"\" \"%MOBY%Moby.exe\") else (start \"\" \"{target}\")\r\n")
             subprocess.Popen(["cmd", "/c", script], creationflags=O.NO_WINDOW | 0x00000008, close_fds=True)
         else:
             app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
@@ -2337,9 +2363,9 @@ def main():
     if "--selftest" in sys.argv:
         return selftest()
     frozen = getattr(sys, "frozen", False)
-    if frozen and IS_WIN and not is_installed_copy() and os.path.isfile(INSTALLED_EXE):
+    if frozen and IS_WIN and not is_installed_copy() and installed_exe():
         # un exe retéléchargé ou copié ailleurs : on ouvre la copie installée (elle se met à jour toute seule)
-        subprocess.Popen([INSTALLED_EXE], close_fds=True, creationflags=0x00000008)
+        subprocess.Popen([installed_exe()], close_fds=True, creationflags=0x00000008)
         return
     if _other_instance():
         return

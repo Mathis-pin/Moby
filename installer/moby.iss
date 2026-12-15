@@ -1,4 +1,4 @@
-; Installateur de Moby (Inno Setup) : installation pour l'utilisateur, sans droits administrateur.
+; Installateur de Moby (Inno Setup) : demande où installer (Program Files par défaut), pour tous ou seulement pour soi.
 ; Le même AppId à chaque version : relancer l'installateur met à jour Moby au même endroit, jamais en double.
 #ifndef MyVer
   #define MyVer "1.0.0"
@@ -13,11 +13,14 @@ AppPublisher=Volyma
 AppPublisherURL=https://github.com/Mathis-pin/Moby
 AppSupportURL=https://github.com/Mathis-pin/Moby
 AppUpdatesURL=https://github.com/Mathis-pin/Moby/releases/latest
-DefaultDirName={localappdata}\Programs\Moby
-DisableDirPage=yes
+DefaultDirName={autopf}\Moby
+DisableDirPage=no
+UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
-DisableReadyPage=yes
+DisableWelcomePage=no
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+UsePreviousPrivileges=yes
 OutputDir=..\setup
 OutputBaseFilename=Moby-Setup
 SetupIconFile=..\moby.ico
@@ -45,8 +48,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "..\dist_dir\Moby\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\Moby"; Filename: "{app}\Moby.exe"; Comment: "Ta boîte à outils"
-Name: "{userdesktop}\Moby"; Filename: "{app}\Moby.exe"; Comment: "Ta boîte à outils"; Tasks: desktopicon
+Name: "{autoprograms}\Moby"; Filename: "{app}\Moby.exe"; Comment: "Ta boîte à outils"
+Name: "{autodesktop}\Moby"; Filename: "{app}\Moby.exe"; Comment: "Ta boîte à outils"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Moby.exe"; Description: "Ouvrir Moby"; Flags: nowait postinstall skipifsilent

@@ -48,7 +48,7 @@ Pour les images, un curseur avant / après montre le résultat sans ouvrir le fi
 ## Installer
 
 1. Va dans [Releases](https://github.com/Mathis-pin/Moby/releases/latest).
-2. **Windows** : télécharge **`Moby-Setup.exe`** et lance-le. Moby s'installe pour ton compte (sans droits administrateur), avec un raccourci sur le Bureau et dans le menu Démarrer. Relancer l'installateur met à jour Moby au même endroit : il n'est jamais installé en double.
+2. **Windows** : télécharge **`Moby-Setup.exe`** et lance-le. L'installateur te demande où installer Moby (par défaut dans les Programmes), pour tous les utilisateurs ou seulement pour toi, puis crée les raccourcis sur le Bureau et dans le menu Démarrer. Relancer l'installateur met à jour Moby au même endroit : il n'est jamais installé en double.
    **Mac (puce Apple)** : télécharge `Moby-mac.zip`, décompresse, glisse `Moby.app` dans Applications. Au premier lancement : clic droit → Ouvrir (l'appli n'est pas signée par Apple).
 3. Au premier lancement, Moby installe FFmpeg et yt-dlp (une minute environ).
 
