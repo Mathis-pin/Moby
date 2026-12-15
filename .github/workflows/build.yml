@@ -30,7 +30,7 @@ jobs:
           --name "Moby" --icon "${{ github.workspace }}\moby.ico"
           --add-data "${{ github.workspace }}\moby.ico;."
           --add-data "${{ github.workspace }}\ui;ui"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'exe compilé
         shell: pwsh
@@ -64,7 +64,7 @@ jobs:
           --name "Moby" --icon "$GITHUB_WORKSPACE/moby.png"
           --add-data "$GITHUB_WORKSPACE/moby.png:."
           --add-data "$GITHUB_WORKSPACE/ui:ui"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools
           --osx-bundle-identifier fr.volyma.moby
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'appli compilée

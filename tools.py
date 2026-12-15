@@ -158,7 +158,8 @@ class ToolJob:
         self.done = []          # index des fichiers déjà traités (reprise)
 
     def to_dict(self):
-        return {"id": self.id, "tid": self.tid, "files": self.files, "opts": self.opts, "done": self.done,
+        return {"id": self.id, "tid": self.tid, "files": self.files, "opts": {k: v for k, v in self.opts.items() if not isinstance(v, bytes)},
+                "done": self.done,
                 "outputs": self.outputs}
 
     @classmethod
@@ -1832,4 +1833,4 @@ class ToolRunner:
             time.sleep(0.2)
 
     def saved(self):
-        return [j.to_dict() for j in self.jobs if j.state in ("queued", "running", "paused", "stopped")]
+        return [j.to_dict() for j in self.jobs if j.state in ("queued", "running", "paused", "stopped") and j.tid not in ("erase", "sub_editor")]

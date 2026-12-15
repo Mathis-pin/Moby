@@ -57,6 +57,7 @@ const ICONS = {
   back: "M15 5l-7 7 7 7",
   up: "M6 15l6-6 6 6",
   down: "M6 9l6 6 6-6",
+  minus: "M5 12h14",
   moon: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.6v.2",
@@ -179,12 +180,13 @@ function renderSide() {
 }
 function go(page, sub) {
   let arg = sub;
-  if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
+  if (page === "tool:erase") page = "erase";
+  else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PAGE_FAM[page];
+  const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : page === "erase" ? "image" : page === "editor" ? "video" : PAGE_FAM[page];
   setAccent(fam || "download");
-  const navKey = page === "fam" ? "fam:" + arg : page === "tool" ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
+  const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || page === "erase" || page === "editor") ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
   for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", b.dataset.page === navKey);
   const root = document.getElementById("page");
   root.textContent = "";
@@ -857,7 +859,33 @@ PAGES.library = (root) => {
   const dl = btn("Télécharger la sélection", {cls: "primary sm", icon: "download"}, async () => { if (await call("library_download", [...sel])) { sel.clear(); poll(); } else toast("Rien à télécharger (déjà installé ou installation en cours)."); });
   const del = btn("Supprimer la sélection", {cls: "sm danger", icon: "trash"}, async () => { if (!confirmBox("Supprimer ces modèles du disque ?")) return; if (await call("library_delete", [...sel])) { sel.clear(); load(); } });
   const prog = el("div", {class: "tasks"});
-  root.append(engines, prog, el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:10px"}, el("h2", {text: "Modèles Real-ESRGAN"}), el("div", {class: "spacer"}), del, dl), models));
+  const aiBox = el("div", {class: "col", style: "gap:18px"});
+  root.append(engines, prog, aiBox, el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:10px"}, el("h2", {text: "Modèles Real-ESRGAN (upscaling vidéo)"}), el("div", {class: "spacer"}), del, dl), models));
+  let aiKey = "";
+  async function loadAI() {
+    const list = await call("ia_state");
+    if (!list) return;
+    aiBox.textContent = "";
+    const groups = {};
+    for (const a of list) (groups[a.group] = groups[a.group] || []).push(a);
+    const card = el("div", {class: "card col", style: "gap:6px"}, el("div", {class: "row"}, el("h2", {text: "Modèles des outils d'IA"}),
+      el("span", {class: "muted small", text: "Chaque outil propose aussi d'installer ce qui lui manque."})));
+    for (const [g, items] of Object.entries(groups)) {
+      card.appendChild(el("div", {class: "label", style: "margin-top:10px", text: g}));
+      for (const a of items) {
+        const ia = ST && ST.ia || {queue: []};
+        const busy = ia.current === a.key, waiting = (ia.queue || []).includes(a.key);
+        const act = a.installed ? btn("Supprimer", {cls: "sm danger", icon: "trash"}, async () => { if (confirmBox(`Supprimer « ${a.label} » ? Tu pourras le réinstaller.`)) { await call("ia_remove", a.key); loadAI(); } })
+          : busy ? el("span", {class: "pill run", text: `${Math.round(ia.progress)} % · ${ia.speed || ""}`})
+          : waiting ? el("span", {class: "pill wait", text: "En attente"})
+          : btn("Installer", {cls: "sm primary", icon: "download"}, async () => { await call("ia_install", [a.key]); poll(); setTimeout(loadAI, 300); });
+        card.appendChild(el("div", {class: "li"}, el("div", {class: "grow"}, el("b", {text: a.label}), el("span", {text: [a.desc, a.installed ? a.disk : a.size].filter(Boolean).join("  ·  ")})),
+          el("span", {class: "pill " + (a.installed ? "ok" : "wait"), text: a.installed ? "Installé" : a.size}), act));
+      }
+    }
+    aiBox.appendChild(card);
+  }
+  loadAI();
   function engineCard(id, name, desc, installed, sizeNote) {
     const status = el("span", {class: "pill " + (installed ? "ok" : "wait"), text: installed ? "Installé" : "Pas installé"});
     const sz = el("span", {class: "muted small"});
@@ -890,6 +918,11 @@ PAGES.library = (root) => {
     prog.textContent = "";
     const t = st.tasks.find((x) => x.id === "inst");
     if (t) prog.appendChild(el("div", {class: "card"}, taskRow(t)));
+    const ti = st.tasks.find((x) => x.id === "ia");
+    if (ti) prog.appendChild(el("div", {class: "card"}, taskRow(ti)));
+    const k = st.ia.current + st.ia.queue.join() + Math.round(st.ia.progress / 4);
+    if (k !== aiKey) { aiKey = k; loadAI(); }
+    if (st.ia.error && st.ia.error !== SAVED.iaErr) { SAVED.iaErr = st.ia.error; toast(st.ia.error, true); }
     if (wasRunning && !st.installer.running) { load(); if (st.installer.error) toast(st.installer.error, true); }
     wasRunning = !!st.installer.running;
     dl.disabled = del.disabled = !!st.installer.running;
@@ -1111,6 +1144,8 @@ PAGES.tool = (root, tid) => {
     S.job = r.job; S.shown = null; result.textContent = "";
     poll();
   }
+  const needs = BOOT.ia_needs[tid] ? needsBanner(tid) : null;
+  if (needs) root.insertBefore(needs, root.children[1]);
   const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Réglages"}), form, note, prevBox,
     el("div", {class: "row"}, runB), jobBox, result);
   if (!t.fields.length) right.firstChild.textContent = t.name;
@@ -1138,11 +1173,16 @@ PAGES.tool = (root, tid) => {
       });
       card.appendChild(outs);
     }
+    if (r.edit) {
+      if (tid === "sub_editor") { SAVED.editor = {jid}; go("editor"); return; }
+      card.appendChild(el("div", {class: "row"}, btn("Ouvrir l'éditeur de sous-titres", {cls: "primary", icon: "eye"}, () => { SAVED.editor = {jid}; go("editor"); })));
+    }
     if (card.children.length) result.appendChild(card);
   }
   return {
     update: (st) => {
       showFiles();
+      if (needs) needs.refresh();
       const mine = st.tasks.filter((x) => x.tool === tid && !["done"].includes(x.state));
       jobBox.textContent = "";
       for (const x of mine) jobBox.appendChild(taskRow(x));
@@ -1166,6 +1206,279 @@ function tableEl(tb) {
   box.appendChild(el("div", {class: "tbl-s"}, table));
   return box;
 }
+
+
+/* ---------------------------------------------------------------- modèles d'IA requis par un outil */
+function needsBanner(tid) {
+  const box = el("div", {class: "col hidden", style: "gap:10px"});
+  let key = "";
+  box.refresh = async (force) => {
+    const ia = ST && ST.ia ? ST.ia.current + ST.ia.queue.join() + Math.round(ST.ia.progress / 5) : "";
+    if (!force && ia === key) return;
+    key = ia;
+    const n = await call("tool_needs", tid);
+    box.textContent = "";
+    const miss = (n || []).filter((x) => !x.ok);
+    box.classList.toggle("hidden", !miss.length);
+    for (const x of miss) {
+      const busy = ST && ST.ia && (ST.ia.current === x.install || ST.ia.queue.includes(x.install));
+      const ic = el("div", {class: "ticon", style: "background:var(--accent);width:40px;height:40px"}); ic.appendChild(icon("download", 18));
+      const right = !x.available ? el("span", {class: "pill wait", text: "Bientôt sur ce système"})
+        : busy ? el("span", {class: "pill run", text: ST.ia.current === x.install ? `Installation… ${Math.round(ST.ia.progress)} %` : "En attente"})
+        : btn(`Installer (${x.size >= 1000 ? (x.size / 1000).toFixed(1).replace(".", ",") + " Go" : x.size + " Mo"})`, {cls: "primary sm", icon: "download"},
+            async () => { await call("ia_install", [x.install]); poll(); setTimeout(() => box.refresh(true), 400); });
+      box.appendChild(el("div", {class: "needs"}, ic, el("div", {class: "grow"}, el("b", {text: x.label}),
+        el("span", {text: "Cet outil en a besoin. Il se télécharge une seule fois, puis tout se passe sur ton ordinateur."})), right));
+    }
+  };
+  box.refresh(true);
+  return box;
+}
+
+/* ---------------------------------------------------------------- éditeur de sous-titres */
+function msTxt(ms) {
+  ms = Math.max(0, Math.round(ms));
+  const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, s = Math.floor(ms / 1000) % 60, r = ms % 1000;
+  return (h ? h + ":" + String(m).padStart(2, "0") : String(m).padStart(2, "0")) + ":" + String(s).padStart(2, "0") + "." + String(r).padStart(3, "0");
+}
+function txtMs(t) {
+  const p = String(t).trim().replace(",", ".").split(":").map(Number);
+  if (p.some(isNaN)) return null;
+  let v = 0; for (const x of p) v = v * 60 + x; return Math.round(v * 1000);
+}
+
+PAGES.editor = (root) => {
+  const E = SAVED.editor;
+  if (!E) return PAGES.tool(root, "sub_editor");
+  setAccent("video");
+  const status = el("span", {class: "muted small", text: "Chargement…"});
+  const head = el("div", {class: "head"}, el("div", null, el("h1", {text: "Éditeur de sous-titres"}), el("p", {class: "sub", id: "edName", text: ""})),
+    el("div", {class: "row"}, status));
+  root.appendChild(head);
+  const body = el("div", {class: "editor"});
+  root.appendChild(body);
+  (async () => {
+    const r = await call("editor_open", E.jid || null, E.media || null, E.subs || null);
+    if (!r || !r.ok) { status.textContent = (r && r.text) || "Ouverture impossible."; return; }
+    E.media = r.media; E.subs = r.subs; E.segs = E.segs && E.keep ? E.segs : r.segs.map((s) => ({...s})); E.dur = r.dur * 1000;
+    document.getElementById("edName").textContent = r.name + (r.subs ? " · " + r.subs.split(/[\\/]/).pop() : " · nouveaux sous-titres");
+    status.textContent = `${E.segs.length} sous-titres`;
+    build(r);
+  })();
+
+  function build(r) {
+    const media = el(r.video ? "video" : "audio", {src: r.url, preload: "auto", controls: true, class: r.video ? "ed-video" : "ed-audio"});
+    const cap = el("div", {class: "ed-cap"});
+    const stage = el("div", {class: "ed-stage"}, media, r.video ? cap : null);
+    const cv = el("canvas", {class: "ed-tl", height: 120});
+    const zoomIn = btn("", {cls: "sm iconbtn", icon: "plus", title: "Zoomer"}, () => { view.dur = Math.max(4000, view.dur / 1.6); draw(); });
+    const zoomOut = btn("", {cls: "sm iconbtn", icon: "minus", title: "Dézoomer"}, () => { view.dur = Math.min(E.dur || 60000, view.dur * 1.6); draw(); });
+    const addB = btn("Ajouter ici", {cls: "sm", icon: "plus"}, () => {
+      const t = media.currentTime * 1000;
+      E.segs.push({start: Math.round(t), end: Math.round(t + 2000), text: "…"}); E.segs.sort((a, b) => a.start - b.start); dirty(); drawList(); draw();
+    });
+    const save = async (fmt) => {
+      const res = await call("editor_save", E.media, E.subs, E.segs, fmt);
+      if (res && res.ok) { if (fmt === "srt") E.subs = res.path; E.clean = true; status.textContent = `Enregistré : ${res.name}`; toast(`${res.count} sous-titres enregistrés dans ${res.name}.`); }
+      return res;
+    };
+    const saveB = btn("Enregistrer (SRT)", {cls: "primary", icon: "check"}, () => save("srt"));
+    const vttB = btn("VTT", {cls: ""}, () => save("vtt"));
+    const burnB = btn("Ajouter à la vidéo", {cls: "", icon: "video"}, async () => {
+      const res = await save("srt");
+      if (!res || !res.ok) return;
+      SAVED.tool_video_subs = {files: [E.media], opts: {subfile: res.path}, job: null};
+      go("tool:video_subs");
+    });
+    const folderB = btn("", {cls: "iconbtn", icon: "folder", title: "Afficher le fichier"}, () => E.subs && call("reveal", E.subs));
+    head.lastChild.replaceChildren(status, folderB, vttB, burnB, saveB);
+    const list = el("div", {class: "ed-list"});
+    body.append(el("div", {class: "col", style: "gap:12px;min-width:0"}, stage,
+      el("div", {class: "card tight col", style: "gap:8px"}, el("div", {class: "row"}, el("b", {text: "Chronologie"}),
+        el("span", {class: "muted small", text: "Glisse les bords d'un bloc pour changer ses temps · molette pour avancer · Ctrl + molette pour zoomer"}),
+        el("div", {class: "spacer"}), addB, zoomOut, zoomIn), cv)),
+      el("div", {class: "card tight ed-side"}, list));
+    const view = {start: 0, dur: Math.min(E.dur || 30000, 30000)};
+    function dirty() { E.clean = false; status.textContent = `${E.segs.length} sous-titres · modifications non enregistrées`; }
+    function drawList() {
+      list.textContent = "";
+      E.segs.forEach((s, i) => {
+        const a = el("input", {class: "ed-t", value: msTxt(s.start), title: "Début"}), b = el("input", {class: "ed-t", value: msTxt(s.end), title: "Fin"});
+        const ta = el("textarea", {class: "ed-text", rows: 2}); ta.value = s.text;
+        const fix = (inp, k) => inp.addEventListener("change", () => { const v = txtMs(inp.value); if (v === null) { inp.value = msTxt(s[k]); return; } s[k] = v; if (s.end <= s.start) s.end = s.start + 500; dirty(); draw(); });
+        fix(a, "start"); fix(b, "end");
+        ta.addEventListener("input", () => { s.text = ta.value; dirty(); draw(); });
+        const del = btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer"}, () => { E.segs.splice(i, 1); dirty(); drawList(); draw(); });
+        const row = el("div", {class: "ed-row"}, el("div", {class: "ed-num", text: String(i + 1)}),
+          el("div", {class: "col", style: "gap:6px;flex:1;min-width:0"}, el("div", {class: "row", style: "gap:6px"}, a, el("span", {class: "muted", text: "→"}), b, el("div", {class: "spacer"}), del), ta));
+        row.addEventListener("click", (e) => { if (e.target.closest("input,textarea,button")) return; media.currentTime = s.start / 1000 + 0.001; media.play(); });
+        a.addEventListener("focus", () => { media.currentTime = s.start / 1000; });
+        s._row = row;
+        list.appendChild(row);
+      });
+    }
+    function draw() {
+      const w = cv.clientWidth, h = 120, dpr = devicePixelRatio || 1;
+      if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = h * dpr; }
+      const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const css = getComputedStyle(document.documentElement);
+      g.fillStyle = css.getPropertyValue("--soft").trim(); g.fillRect(0, 0, w, h);
+      const x = (ms) => (ms - view.start) / view.dur * w;
+      // graduations
+      g.fillStyle = css.getPropertyValue("--muted2").trim(); g.font = "11px Inter, sans-serif";
+      const stepS = [1, 2, 5, 10, 15, 30, 60, 120, 300].find((s) => view.dur / 1000 / s < 12) || 600;
+      for (let t = Math.ceil(view.start / 1000 / stepS) * stepS; t * 1000 < view.start + view.dur; t += stepS) {
+        g.fillRect(x(t * 1000), 0, 1, 6); g.fillText(msTxt(t * 1000).slice(0, -4), x(t * 1000) + 3, 12);
+      }
+      // forme d'onde
+      g.fillStyle = css.getPropertyValue("--muted2").trim() + "88";
+      const pps = r.pps, mid = 70;
+      for (let px = 0; px < w; px++) {
+        const t0 = view.start + px / w * view.dur, i = Math.floor(t0 / 1000 * pps), j = Math.max(i + 1, Math.floor((view.start + (px + 1) / w * view.dur) / 1000 * pps));
+        let m = 0; for (let k = i; k < j && k < r.peaks.length; k++) m = Math.max(m, r.peaks[k] || 0);
+        const hh = m / 100 * 44; g.fillRect(px, mid - hh, 1, hh * 2 || 1);
+      }
+      // blocs
+      const acc = css.getPropertyValue("--accent").trim();
+      for (const s of E.segs) {
+        const a = x(s.start), b = x(s.end);
+        if (b < 0 || a > w) continue;
+        const on = media.currentTime * 1000 >= s.start && media.currentTime * 1000 < s.end;
+        g.fillStyle = acc + (on ? "55" : "30"); g.strokeStyle = acc; g.lineWidth = on ? 2 : 1;
+        g.beginPath(); g.roundRect(a, 20, Math.max(2, b - a), 92, 6); g.fill(); g.stroke();
+        g.save(); g.beginPath(); g.rect(a + 4, 20, Math.max(0, b - a - 8), 92); g.clip();
+        g.fillStyle = css.getPropertyValue("--text").trim(); g.font = "600 12px Inter, sans-serif"; g.fillText(s.text.replace(/\n/g, " "), a + 6, 36); g.restore();
+      }
+      const ph = x(media.currentTime * 1000);
+      g.fillStyle = "#ff3b5c"; g.fillRect(ph - 1, 0, 2, h);
+    }
+    // interactions sur la chronologie
+    let drag = null;
+    const msAt = (e) => view.start + (e.offsetX / cv.clientWidth) * view.dur;
+    const hit = (e) => {
+      const t = msAt(e), tol = view.dur / cv.clientWidth * 7;
+      for (const s of E.segs) {
+        if (Math.abs(t - s.start) < tol) return {s, edge: "start"};
+        if (Math.abs(t - s.end) < tol) return {s, edge: "end"};
+      }
+      const s = E.segs.find((s) => t > s.start && t < s.end);
+      return s ? {s, edge: "move", off: t - s.start} : null;
+    };
+    cv.addEventListener("mousemove", (e) => {
+      if (drag) {
+        const t = Math.max(0, Math.round(msAt(e))), s = drag.s;
+        if (drag.edge === "start") s.start = Math.min(t, s.end - 200);
+        else if (drag.edge === "end") s.end = Math.max(t, s.start + 200);
+        else { const d = s.end - s.start; s.start = Math.max(0, t - drag.off); s.end = s.start + d; }
+        drag.moved = true; draw(); return;
+      }
+      const hv = hit(e); cv.style.cursor = hv ? (hv.edge === "move" ? "grab" : "ew-resize") : "pointer";
+    });
+    cv.addEventListener("mousedown", (e) => { drag = hit(e); if (!drag) { media.currentTime = msAt(e) / 1000; draw(); } });
+    window.addEventListener("mouseup", () => {
+      if (drag && drag.moved) { E.segs.sort((a, b) => a.start - b.start); dirty(); drawList(); const s = drag.s; if (s._row) s._row.scrollIntoView({block: "nearest"}); }
+      else if (drag && drag.s) { media.currentTime = drag.s.start / 1000 + 0.001; }
+      drag = null;
+    });
+    cv.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (e.ctrlKey) { const c = msAt(e), f = e.deltaY > 0 ? 1.25 : 0.8; view.dur = Math.min(E.dur || 60000, Math.max(3000, view.dur * f)); view.start = Math.max(0, c - (e.offsetX / cv.clientWidth) * view.dur); }
+      else view.start = Math.max(0, Math.min((E.dur || 0) - view.dur, view.start + (e.deltaY + e.deltaX) / cv.clientWidth * view.dur));
+      draw();
+    }, {passive: false});
+    let lastRow = null;
+    function tick() {
+      if (!document.body.contains(cv)) return;
+      const t = media.currentTime * 1000;
+      if (!media.paused && (t > view.start + view.dur * 0.9 || t < view.start)) view.start = Math.max(0, t - view.dur * 0.1);
+      const cur = E.segs.find((s) => t >= s.start && t < s.end);
+      cap.textContent = cur ? cur.text : ""; cap.classList.toggle("hidden", !cur);
+      if (cur && cur._row !== lastRow) { if (lastRow) lastRow.classList.remove("on"); lastRow = cur._row; if (lastRow) { lastRow.classList.add("on"); if (!media.paused) lastRow.scrollIntoView({block: "nearest", behavior: "smooth"}); } }
+      draw(); requestAnimationFrame(tick);
+    }
+    document.addEventListener("keydown", E.key = (e) => {
+      if (!document.body.contains(cv)) { document.removeEventListener("keydown", E.key); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); save("srt"); }
+      else if (e.key === " " && !e.target.closest("input,textarea")) { e.preventDefault(); media.paused ? media.play() : media.pause(); }
+    });
+    drawList(); requestAnimationFrame(tick);
+    new ResizeObserver(draw).observe(cv);
+  }
+  return {};
+};
+
+/* ---------------------------------------------------------------- gomme magique */
+PAGES.erase = (root) => {
+  const G = SAVED.erase || (SAVED.erase = {path: "", history: []});
+  setAccent("image");
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("image")}); dot.appendChild(icon("image", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Gomme magique"}), el("p", {class: "sub", text: "Peins sur ce qu'il faut effacer, l'IA reconstruit le fond."}))),
+    btn("Image", {cls: "sm ghost", icon: "back"}, () => go("fam:image"))));
+  const needs = needsBanner("erase");
+  root.appendChild(needs);
+  const wrap = el("div", {class: "er-wrap"});
+  const img = el("img", {class: "er-img", alt: ""});
+  const cv = el("canvas", {class: "er-mask"});
+  const stage = el("div", {class: "er-stage hidden"}, img, cv);
+  const big = el("div", {class: "big"}); big.appendChild(icon("plus", 28));
+  const drop = el("div", {class: "drop"}, big, el("div", null, el("h2", {text: "Glisse une photo ici"}), el("p", {class: "muted", style: "margin:4px 0 0", text: "ou clique pour la choisir"})));
+  drop.addEventListener("click", async () => { const p = await call("tool_pick", "erase"); if (p && p.length) load(p[0], true); });
+  const size = el("input", {type: "range", min: 6, max: 160, value: G.size || 40});
+  size.addEventListener("input", () => { G.size = +size.value; });
+  const runB = btn("Effacer", {cls: "primary", icon: "spark"}, run);
+  const undoB = btn("Annuler", {cls: "", icon: "back"}, async () => { if (G.history.length > 1) { G.history.pop(); await load(G.history[G.history.length - 1], false); } });
+  const clearB = btn("Effacer le pinceau", {cls: "", icon: "cancel"}, () => { cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); });
+  const openB = btn("", {cls: "iconbtn", icon: "folder", title: "Afficher le fichier"}, () => G.path && call("reveal", G.path));
+  const newB = btn("Autre photo", {cls: "ghost", icon: "plus"}, async () => { const p = await call("tool_pick", "erase"); if (p && p.length) load(p[0], true); });
+  const info = el("span", {class: "muted small"});
+  const bar = el("div", {class: "card tight row hidden", style: "gap:14px"}, el("b", {text: "Pinceau"}), size, clearB, undoB, el("div", {class: "spacer"}), info, openB, newB, runB);
+  wrap.append(drop, bar, stage);
+  root.appendChild(wrap);
+  async function load(p, fresh) {
+    const v = await call("image_view", p);
+    if (!v) return toast("Image illisible.", true);
+    G.path = p; if (fresh) G.history = [p];
+    img.src = v.src; G.w = v.w; G.h = v.h;
+    img.onload = () => { cv.width = img.naturalWidth; cv.height = img.naturalHeight; };
+    drop.classList.add("hidden"); stage.classList.remove("hidden"); bar.classList.remove("hidden");
+    info.textContent = `${p.split(/[\\/]/).pop()} · ${v.w} × ${v.h}`;
+  }
+  let painting = false, last = null;
+  const pos = (e) => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * cv.width / b.width, (e.clientY - b.top) * cv.height / b.height]; };
+  const stroke = (a, b) => {
+    const g = cv.getContext("2d"), r = (G.size || 40) * cv.width / cv.getBoundingClientRect().width;
+    g.strokeStyle = "rgba(255,59,92,.55)"; g.fillStyle = "rgba(255,59,92,.55)"; g.lineWidth = r; g.lineCap = "round"; g.lineJoin = "round";
+    g.globalCompositeOperation = "copy" === "x" ? "copy" : "source-over";
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  };
+  cv.addEventListener("pointerdown", (e) => { painting = true; last = pos(e); stroke(last, last); cv.setPointerCapture(e.pointerId); });
+  cv.addEventListener("pointermove", (e) => { if (!painting) return; const p = pos(e); stroke(last, p); last = p; });
+  cv.addEventListener("pointerup", () => { painting = false; });
+  async function run() {
+    // masque binaire (blanc = à effacer)
+    const m = document.createElement("canvas"); m.width = cv.width; m.height = cv.height;
+    const g = m.getContext("2d"); g.fillStyle = "#000"; g.fillRect(0, 0, m.width, m.height);
+    const src = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height), dst = g.getImageData(0, 0, m.width, m.height);
+    let any = false;
+    for (let i = 3; i < src.data.length; i += 4) if (src.data[i] > 10) { dst.data[i - 3] = dst.data[i - 2] = dst.data[i - 1] = 255; any = true; }
+    if (!any) return toast("Peins d'abord ce qu'il faut effacer.", true);
+    g.putImageData(dst, 0, 0);
+    runB.disabled = true; runB.lastChild.textContent = "Calcul…";
+    const r = await call("erase_start", G.path, m.toDataURL("image/png"));
+    if (!r || !r.ok) { runB.disabled = false; runB.lastChild.textContent = "Effacer"; return toast((r && r.text) || "Erreur", true); }
+    G.job = r.job;
+  }
+  return {update: (st) => {
+    needs.refresh();
+    if (!G.job) return;
+    const t = st.tasks.find((x) => x.job === G.job);
+    if (!t || !["done", "error"].includes(t.state)) return;
+    const jid = G.job; G.job = null; runB.disabled = false; runB.lastChild.textContent = "Effacer";
+    if (t.state === "error") return toast(t.error || "Erreur", true);
+    call("tool_output_path", jid, 0).then(async (p) => { if (p) { G.history.push(p); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); await load(p, false); toast("Effacé. Tu peux continuer, c'est enregistré à chaque passage."); } });
+  }, drop: (paths) => { if (paths.length) call("tool_filter", "erase", paths).then((p) => p && p.length ? load(p[0], true) : toast("Dépose une image.", true)); }};
+};
 
 /* ---------------------------------------------------------------- thème clair / sombre */
 const darkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;

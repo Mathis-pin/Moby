@@ -25,6 +25,7 @@ import urllib.parse
 
 import outils as O
 import tools as TL
+import ia as IA
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
                     DownloadManager, Upscaler, Converter, EngineInstaller, Job, log_error, read_json,
                     write_json, human_size, human_duration, open_path, reveal_in_folder, find_comfyui,
@@ -68,25 +69,26 @@ CATALOG = [
         ("Couper et assembler", "sans perte de qualité", "tool:video_cut"),
         ("Compresser", "à une taille précise (8 Mo, 25 Mo…)", "tool:video_compress"),
         ("Sous-titres", "intégrer (VLC), styliser, incruster", "tool:video_subs"),
-        ("Transcription", "sous-titres automatiques, éditeur", None),
+        ("Transcription", "sous-titres automatiques très précis", "tool:transcribe"),
+        ("Éditeur de sous-titres", "texte et temps, vidéo à côté", "tool:sub_editor"),
         ("Extraire des images", "miniatures, photos d'une vidéo", "tool:video_frames"),
-        ("Recadrage vertical", "suit le visage, pour TikTok", None),
-        ("Fluidifier en 60 i/s", "interpolation IA", None),
-        ("Stabiliser", "vidéo tremblée", None),
+        ("Recadrage vertical", "suit le visage, pour TikTok", "tool:vertical"),
+        ("Fluidifier en 60 i/s", "interpolation IA (RIFE)", "tool:interpolate"),
+        ("Stabiliser", "vidéo tremblée", "tool:stabilize"),
         ("Enregistrer l'écran", "avec ou sans son", None)]},
     {"id": "audio", "name": "Audio", "color": "#ff5c7a", "tools": [
-        ("Séparer voix et musique", "karaoké, sample, remix", None),
-        ("Débruiter", "vent, souffle, ventilateur", None),
-        ("Transcrire", "texte et sous-titres", None),
+        ("Séparer voix et musique", "karaoké, sample, remix", "tool:separate"),
+        ("Débruiter", "vent, souffle, ventilateur", "tool:denoise"),
+        ("Transcrire", "texte et sous-titres", "tool:transcribe"),
         ("Normaliser le volume", "standard YouTube et TikTok", "tool:audio_normalize"),
         ("Couper les silences", "voix off, podcast, mémo", "tool:audio_silence"),
         ("BPM et tonalité", "tempo, tonalité, Camelot", "tool:audio_bpm"),
         ("Tags et pochette", "titre, artiste, image du MP3", "tool:audio_tags")]},
     {"id": "image", "name": "Image", "color": "#3fc1d6", "tools": [
-        ("Détourage", "fond transparent, couleur, flou, ombre", None),
-        ("Gomme magique", "effacer un objet, une personne", None),
-        ("Photo produit", "détourer, fond propre, formats", None),
-        ("Agrandir", "upscale IA des photos", None),
+        ("Détourage", "fond transparent, couleur, flou, ombre", "tool:remove_bg"),
+        ("Gomme magique", "effacer un objet, une personne", "tool:erase"),
+        ("Photo produit", "détourer, fond propre, formats", "tool:product_photo"),
+        ("Agrandir", "upscale IA des photos", "tool:upscale_image"),
         ("Restaurer les visages", "photos floues ou anciennes", None),
         ("Compression", "même rendu, bien plus léger", "tool:image_compress"),
         ("Texte d'une image", "OCR : copier le texte", None),
@@ -587,6 +589,7 @@ class Core:
                 self.eta.feed("inst", self.installer.progress, bool(self.installer.running))
                 for j in list(self.tools.jobs):
                     self.eta.feed("tool:" + j.id, j.progress, j.state == "running")
+                self.eta.feed("ia", IA.INSTALLER.progress, bool(IA.INSTALLER.current))
                 tick = getattr(self, "_tick", 0) + 1
                 self._tick = tick
                 if tick % 2 == 0:
@@ -761,6 +764,11 @@ class Core:
                           "sub": "", "progress": round(j.progress, 1), "state": j.state, "status": j.status,
                           "eta": fmt_left(self.eta.get("tool:" + j.id)) if j.state == "running" else "", "speed": "",
                           "actions": acts, "error": j.error, "tool": j.tid, "job": j.id})
+        ai = IA.INSTALLER
+        if ai.current:
+            items.append({"id": "ia", "family": "library", "title": "Installation · " + IA.ASSETS[ai.current]["label"],
+                          "sub": "", "progress": ai.progress, "state": "running", "status": ai.status, "speed": ai.speed,
+                          "eta": fmt_left(self.eta.get("ia")), "actions": ["cancel"], "error": ""})
         inst = self.installer
         if inst.running:
             items.append({"id": "inst", "family": "library", "title": "Installation · " +
@@ -831,6 +839,7 @@ def boot():
                     "size": human_size(model_size(m))} for m in UPSCALE_MODELS],
         "settings": settings_get(),
         "tools": TL.public_specs(),
+        "ia_needs": {k: True for k in IA.NEEDS},
         "theme": CORE.cfg.get("theme", "auto"),
     }
 
@@ -862,6 +871,7 @@ def state():
                     "result_name": os.path.basename(up.result or ""), "preview_ready": up.preview_ready,
                     "eta": fmt_left(CORE.eta.get("up")) if up.running and not up.paused else ""},
         "app_update": CORE.app_update.snapshot(),
+        "ia": IA.INSTALLER.snapshot(),
         "machine": CORE.res.machine() if CORE.res.data else {},
         "installer": {"running": CORE.installer.running, "progress": round(CORE.installer.progress, 1),
                       "status": CORE.installer.status, "error": CORE.installer.error, "done": CORE.installer.done},
@@ -952,6 +962,9 @@ def task_action(task_id, action):
         else:
             CORE.tools.action(j, action)
         CORE.save_tasks()
+        return True
+    if task_id == "ia" and action == "cancel":
+        IA.INSTALLER.stop()
         return True
     if task_id == "inst" and action == "cancel":
         CORE.installer.stop()
@@ -1761,7 +1774,7 @@ def tool_job(jid):
     for o in j.outputs:
         _allow(o)
     return {"id": j.id, "state": j.state, "status": j.status, "error": j.error, "progress": round(j.progress, 1),
-            "summary": j.report.get("summary", ""), "tables": j.report.get("tables", []),
+            "summary": j.report.get("summary", ""), "tables": j.report.get("tables", []), "edit": bool(j.report.get("edit")),
             "outputs": [{"name": os.path.basename(o.rstrip("\\/")), "dir": os.path.isdir(o)} for o in j.outputs]}
 
 
@@ -1792,6 +1805,190 @@ def set_theme(theme):
     return CORE.cfg["theme"]
 
 
+# ---- modèles d'IA
+def ia_state():
+    return IA.assets_state()
+
+
+def ia_install(keys):
+    IA.INSTALLER.add([_txt(k, 40) for k in (keys or [])][:20])
+    return True
+
+
+def ia_remove(key):
+    return IA.remove_asset(_txt(key, 40))
+
+
+def tool_needs(tid):
+    return IA.needs_for(_txt(tid, 60))
+
+
+# ---- gomme magique
+def image_view(path, maxside=1600):
+    p = os.path.normpath(_txt(path, 2000))
+    if not _is_allowed(p) or not os.path.isfile(p) or Image is None:
+        return None
+    im = TL._open_img(p).convert("RGB")
+    W, H = im.size
+    im.thumbnail((int(maxside), int(maxside)), Image.LANCZOS)
+    return {"src": _jpeg(im, 88), "w": W, "h": H}
+
+
+def erase_start(path, mask):
+    p = os.path.normpath(_txt(path, 2000))
+    if not _is_allowed(p) or not os.path.isfile(p):
+        return {"ok": False, "text": "Image introuvable."}
+    m = re.match(r"data:image/png;base64,([A-Za-z0-9+/=]+)$", str(mask or "")[:30_000_000])
+    if not m:
+        return {"ok": False, "text": "Peins d'abord ce qu'il faut effacer."}
+    j = CORE.tools.add(TL.ToolJob("erase", [p], {"_mask": base64.b64decode(m.group(1))}))
+    return {"ok": True, "job": j.id}
+
+
+def tool_output_path(jid, index=0):
+    """Chemin d'un résultat (pour enchaîner : gommer encore, éditer les sous-titres…)."""
+    j = CORE.tools.get(_txt(jid, 40))
+    try:
+        o = j.outputs[int(index)]
+    except Exception:
+        return ""
+    _allow(o)
+    return o
+
+
+# ---- éditeur de sous-titres
+def editor_open(jid=None, media=None, subs=None):
+    if jid:
+        j = CORE.tools.get(_txt(jid, 40))
+        e = (j.report.get("edit") if j else None) or {}
+        media, subs = e.get("media"), e.get("subs")
+    media = os.path.normpath(_txt(media, 2000)) if media else ""
+    subs = os.path.normpath(_txt(subs, 2000)) if subs else ""
+    if not media or not _is_allowed(media) or not os.path.isfile(media):
+        return {"ok": False, "text": "Vidéo introuvable."}
+    segs = IA.read_subs(subs) if subs and _is_allowed(subs) and os.path.isfile(subs) else []
+    inf = TL.vinfo(media)
+    peaks = []
+    try:
+        import numpy as np
+        p = subprocess.run([ffmpeg_exe(), "-v", "error", "-i", media, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "-"],
+                           capture_output=True, creationflags=O.NO_WINDOW, timeout=600)
+        a = np.abs(np.frombuffer(p.stdout, dtype=np.int16).astype(np.float32))
+        step = 80                                     # 50 valeurs par seconde
+        n = a.size // step
+        if n:
+            v = a[:n * step].reshape(n, step).max(axis=1)
+            v = v / (np.percentile(v, 99.5) or 1)
+            peaks = [int(x) for x in np.clip(v * 100, 0, 100)]
+    except Exception as e:
+        log_error(f"forme d'onde: {e}")
+    return {"ok": True, "url": MEDIA.url(media), "media": media, "subs": subs, "name": os.path.basename(media),
+            "segs": segs, "dur": inf["dur"], "video": inf["has_video"], "peaks": peaks, "pps": 50}
+
+
+def editor_save(media, subs, segs, fmt):
+    media = os.path.normpath(_txt(media, 2000))
+    if not _is_allowed(media):
+        return {"ok": False, "text": "Vidéo introuvable."}
+    clean = []
+    for s in list(segs or [])[:20000]:
+        try:
+            a, b = int(s["start"]), int(s["end"])
+            t = str(s.get("text", ""))[:2000].strip()
+        except Exception:
+            continue
+        if t and b > a >= 0:
+            clean.append({"start": a, "end": b, "text": t})
+    clean.sort(key=lambda s: s["start"])
+    ext = ".vtt" if fmt == "vtt" else ".srt"
+    subs = os.path.normpath(_txt(subs, 2000)) if subs else ""
+    if subs and _is_allowed(subs) and subs.lower().endswith(ext):
+        out = subs
+    else:
+        out = os.path.splitext(media)[0] + ext
+    (IA.write_vtt if ext == ".vtt" else IA.write_srt)(out, clean)
+    _allow(out)
+    return {"ok": True, "path": out, "name": os.path.basename(out), "count": len(clean)}
+
+
+def reveal(path):
+    p = os.path.normpath(_txt(path, 2000))
+    if _is_allowed(p) and os.path.exists(p):
+        reveal_in_folder(p)
+        return True
+    return False
+
+
+# ---- serveur local pour lire les vidéos dans l'éditeur (127.0.0.1, adresse secrète, fichiers choisis seulement)
+class MediaServer:
+    def __init__(self):
+        import secrets
+        import http.server
+        self.token = secrets.token_urlsafe(24)
+        self.files = {}
+        srv = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                parts = self.path.split("/")
+                if len(parts) != 3 or parts[1] != srv.token or parts[2] not in srv.files:
+                    self.send_error(404)
+                    return
+                path = srv.files[parts[2]]
+                size = os.path.getsize(path)
+                start, end = 0, size - 1
+                rng = self.headers.get("Range")
+                m = re.match(r"bytes=(\d*)-(\d*)", rng or "")
+                if m:
+                    if m.group(1):
+                        start = int(m.group(1))
+                        end = int(m.group(2)) if m.group(2) else size - 1
+                    elif m.group(2):
+                        start = max(0, size - int(m.group(2)))
+                    end = min(end, size - 1)
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                else:
+                    self.send_response(200)
+                ext = os.path.splitext(path)[1].lower()
+                ctype = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+                         ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".wav": "audio/wav",
+                         ".ogg": "audio/ogg", ".flac": "audio/flac", ".opus": "audio/ogg"}.get(ext, "application/octet-stream")
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(end - start + 1))
+                self.end_headers()
+                try:
+                    with open(path, "rb") as f:
+                        f.seek(start)
+                        left = end - start + 1
+                        while left > 0:
+                            chunk = f.read(min(1024 * 1024, left))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            left -= len(chunk)
+                except (ConnectionError, OSError):
+                    pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def url(self, path):
+        import hashlib
+        k = hashlib.sha1(path.encode("utf-8")).hexdigest()[:16]
+        self.files[k] = path
+        return f"http://127.0.0.1:{self.port}/{self.token}/{k}"
+
+
+MEDIA = None
+
+
 API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
@@ -1800,7 +1997,9 @@ API = [boot, state, task_action, download_add, download_analyze, download_clear,
        library_install, library_download, library_delete, library_remove_engine, library_engine_size,
        settings_get, settings_set, settings_choose_dir, updates_check, updates_rollback, updates_log,
        open_dependencies, app_update_check, app_update_install, app_update_restart, tool_pick, tool_pick_field,
-       tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme]
+       tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme,
+       ia_state, ia_install, ia_remove, tool_needs, image_view, erase_start, tool_output_path, editor_open, editor_save,
+       reveal]
 
 
 # --------------------------------------------------------------------------
@@ -1826,6 +2025,8 @@ def build_html():
     except Exception:
         logo = "{}"
     js = js.replace("/*LOGO*/{}", logo)
+    port = MEDIA.port if MEDIA else 0
+    html = html.replace("media-src 'none'", f"media-src http://127.0.0.1:{port}" if port else "media-src 'none'")
     return html.replace("/*STYLE*/", css).replace("/*SCRIPT*/", js)
 
 
@@ -1881,7 +2082,9 @@ def main():
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Moby.App")
         except Exception:
             pass
+    global MEDIA
     CORE = Core()
+    MEDIA = MediaServer()
     WINDOW = webview.create_window(APP_NAME, html=build_html(), width=1320, height=860, min_size=(1040, 680),
                                    background_color="#f3f2f9", text_select=True)
     WINDOW.expose(*API)
@@ -1902,7 +2105,7 @@ def selftest():
         res["pywebview"] = True
         mods = {}
         for m in ("numpy", "pypdf", "cryptography", "pyzipper", "py7zr", "fontTools.ttLib", "fontTools.subset", "brotli",
-                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "zxingcpp", "mutagen", "psutil"):
+                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "onnxruntime", "cv2", "zxingcpp", "mutagen", "psutil"):
             try:
                 __import__(m)
                 mods[m] = True
