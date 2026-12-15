@@ -36,7 +36,7 @@ jobs:
         shell: pwsh
         run: |
           $p = Start-Process -FilePath dist\Moby.exe -ArgumentList "--selftest" -Wait -PassThru
-          Get-Content dist\Dependances\selftest.json
+          Get-Content "$env:LOCALAPPDATA\Moby\Dependances\selftest.json"
           if ($p.ExitCode -ne 0) { exit 1 }
       - name: Version compilée pour l'installateur (dossier)
         run: >
