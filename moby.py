@@ -26,6 +26,7 @@ import urllib.parse
 import outils as O
 import tools as TL
 import ia as IA
+import petits as PT
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
                     DownloadManager, Upscaler, Converter, EngineInstaller, Job, log_error, read_json,
                     write_json, human_size, human_duration, open_path, reveal_in_folder, find_comfyui,
@@ -75,7 +76,7 @@ CATALOG = [
         ("Recadrage vertical", "suit le visage, pour TikTok", "tool:vertical"),
         ("Fluidifier en 60 i/s", "interpolation IA (RIFE)", "tool:interpolate"),
         ("Stabiliser", "vidéo tremblée", "tool:stabilize"),
-        ("Enregistrer l'écran", "avec ou sans son", None)]},
+        ("Enregistrer l'écran", "avec ou sans micro", "record")]},
     {"id": "audio", "name": "Audio", "color": "#ff5c7a", "tools": [
         ("Séparer voix et musique", "karaoké, sample, remix", "tool:separate"),
         ("Débruiter", "vent, souffle, ventilateur", "tool:denoise"),
@@ -91,13 +92,13 @@ CATALOG = [
         ("Agrandir", "upscale IA des photos", "tool:upscale_image"),
         ("Restaurer les visages", "photos floues ou anciennes", None),
         ("Compression", "même rendu, bien plus léger", "tool:image_compress"),
-        ("Texte d'une image", "OCR : copier le texte", None),
+        ("Texte d'une image", "OCR : copier le texte", "tool:ocr"),
         ("Traitement par lots", "redimensionner, renommer, filigrane", "tool:image_batch"),
         ("Métadonnées", "voir, supprimer le GPS", "tool:image_meta")]},
     {"id": "pdf", "name": "Documents et PDF", "color": "#f5a524", "tools": [
         ("Fusionner et diviser", "assembler, séparer, tourner", "tool:pdf_pages"),
         ("Compresser un PDF", "pour l'envoyer par mail", "tool:pdf_compress"),
-        ("OCR", "rendre un scan cherchable", None),
+        ("Lire un scan", "texte d'un PDF scanné (OCR)", "tool:ocr"),
         ("Protéger", "mot de passe, déverrouiller", "tool:pdf_protect"),
         ("PDF vers Word", "modifiable", None),
         ("Bureautique vers PDF", "Word, Excel, PowerPoint", None)]},
@@ -105,7 +106,7 @@ CATALOG = [
         ("Archives", "ZIP, 7z, créer, extraire, mot de passe", "tool:archive"),
         ("Polices", "aperçu, installer, alléger", "tool:fonts"),
         ("Doublons", "fichiers et photos en double", "tool:duplicates"),
-        ("Rangement auto", "trier un dossier selon des règles", None),
+        ("Rangement auto", "par type, par date, par extension", "tool:tidy"),
         ("Renommer en lot", "numéros, dates, modèles", "tool:rename"),
         ("Vérifier un fichier", "empreinte SHA-256", "tool:hash")]},
     {"id": "3d", "name": "3D", "color": "#8b7cff", "tools": [
@@ -115,11 +116,11 @@ CATALOG = [
         ("Mesures", "volume, poids, filament", "tool:mesh_measure")]},
     {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
         ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
-        ("Capture d'écran", "annotations, flou automatique", None),
-        ("Pipette", "une couleur n'importe où à l'écran", None),
+        ("Capture d'écran", "annotations, flou automatique", "capture"),
+        ("Pipette", "une couleur n'importe où à l'écran", "picker"),
         ("Recettes", "enchaîner plusieurs outils", None),
-        ("Dossier surveillé", "traite tout ce qui y arrive", None),
-        ("Planifier", "lancer la nuit, éteindre le PC à la fin", None)]},
+        ("Dossier surveillé", "traite tout ce qui y arrive", "watch"),
+        ("Éteindre à la fin", "veille ou arrêt quand tout est fini", "tasks")]},
 ]
 
 
@@ -500,9 +501,12 @@ class Core:
         self.app_update = AppUpdater(self)
         self.res = ResMon()
         self.tools = TL.ToolRunner()
+        self.after = None
         self.allowed = set()            # fichiers que la page a le droit de faire ouvrir
         self.conv_kept = False          # liste de conversion mise de côté (reprise possible)
         self._restore()
+        self.watcher = PT.Watcher(self)
+        self.after = PT.AfterAll(self)
         threading.Thread(target=self._startup, daemon=True).start()
         threading.Thread(target=self._ticker, daemon=True).start()
 
@@ -879,6 +883,8 @@ def state():
                     "eta": fmt_left(CORE.eta.get("up")) if up.running and not up.paused else ""},
         "app_update": CORE.app_update.snapshot(),
         "ia": IA.INSTALLER.snapshot(),
+        "rec": PT.RECORDER.state(),
+        "after": CORE.after.state(),
         "machine": CORE.res.machine() if CORE.res.data else {},
         "installer": {"running": CORE.installer.running, "progress": round(CORE.installer.progress, 1),
                       "status": CORE.installer.status, "error": CORE.installer.error, "done": CORE.installer.done},
@@ -1782,6 +1788,7 @@ def tool_job(jid):
         _allow(o)
     return {"id": j.id, "state": j.state, "status": j.status, "error": j.error, "progress": round(j.progress, 1),
             "summary": j.report.get("summary", ""), "tables": j.report.get("tables", []), "edit": bool(j.report.get("edit")),
+            "text": j.report.get("text", ""), "files": [os.path.basename(f) for f in j.files],
             "outputs": [{"name": os.path.basename(o.rstrip("\\/")), "dir": os.path.isdir(o)} for o in j.outputs]}
 
 
@@ -1996,6 +2003,209 @@ class MediaServer:
 MEDIA = None
 
 
+# ---- capture d'écran, pipette
+def _cap_view(img, maxside=2400):
+    v = img.copy()
+    v.thumbnail((maxside, maxside), Image.LANCZOS)
+    return {"src": _jpeg(v, 92), "w": img.width, "h": img.height}
+
+
+def screen_capture():
+    try:
+        return _cap_view(PT.grab_screen(WINDOW))
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def capture_load():
+    got = _dialog_open(False, (f"Images ({_pattern(TL.EXT['image'])})",))
+    if not got:
+        return None
+    PT.CAPTURE["img"] = TL._open_img(got[0]).convert("RGB")
+    return _cap_view(PT.CAPTURE["img"])
+
+
+def capture_sensitive():
+    img = PT.CAPTURE.get("img")
+    if img is None:
+        return []
+    try:
+        return PT.sensitive_boxes(img)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def color_at(x, y):
+    img = PT.CAPTURE.get("img")
+    if img is None:
+        return None
+    x, y = int(max(0, min(img.width - 1, float(x)))), int(max(0, min(img.height - 1, float(y))))
+    return PT.color_info(img.getpixel((x, y)))
+
+
+def capture_save(ops, copy=False):
+    """ops : rectangles à flouter / encadrer, flèches, textes, recadrage — appliqués sur l'image en pleine résolution."""
+    from PIL import ImageDraw, ImageFont
+    img = PT.CAPTURE.get("img")
+    if img is None:
+        return {"ok": False}
+    im = img.copy()
+    d = ImageDraw.Draw(im)
+    crop = None
+    for o in list(ops or [])[:500]:
+        try:
+            k = o.get("k")
+            x, y, w, h = [int(float(o.get(c, 0))) for c in ("x", "y", "w", "h")]
+            if w < 0:
+                x, w = x + w, -w
+            if h < 0:
+                y, h = y + h, -h
+            col = o.get("c") if re.fullmatch(r"#[0-9a-fA-F]{6}", str(o.get("c", ""))) else "#ff3b5c"
+            if k == "blur" and w > 2 and h > 2:
+                reg = im.crop((x, y, x + w, y + h))
+                f = max(6, min(w, h) // 6)
+                reg = reg.resize((max(1, w // f), max(1, h // f)), Image.BILINEAR).resize((w, h), Image.NEAREST)
+                im.paste(reg, (x, y))
+            elif k == "box":
+                d.rounded_rectangle((x, y, x + w, y + h), radius=6, outline=col, width=max(3, im.width // 500))
+            elif k == "arrow":
+                import math as _m
+                x2, y2 = x + w, y + h
+                lw = max(4, im.width // 420)
+                d.line((x, y, x2, y2), fill=col, width=lw)
+                a = _m.atan2(y2 - y, x2 - x)
+                L = lw * 5
+                d.polygon([(x2, y2), (x2 - L * _m.cos(a - 0.45), y2 - L * _m.sin(a - 0.45)), (x2 - L * _m.cos(a + 0.45), y2 - L * _m.sin(a + 0.45))], fill=col)
+            elif k == "text":
+                size = max(14, int(float(o.get("s", 32))))
+                font = None
+                for n in ("arialbd.ttf", "Arial Bold.ttf", "DejaVuSans-Bold.ttf"):
+                    try:
+                        font = ImageFont.truetype(n, size)
+                        break
+                    except Exception:
+                        continue
+                font = font or ImageFont.load_default(size=size)
+                t = str(o.get("t", ""))[:300]
+                d.text((x + 2, y + 2), t, font=font, fill="#000000")
+                d.text((x, y), t, font=font, fill=col)
+            elif k == "crop" and w > 8 and h > 8:
+                crop = (x, y, x + w, y + h)
+        except Exception as e:
+            log_error(f"capture op: {e}")
+    if crop:
+        im = im.crop(crop)
+    folder = os.path.join(os.path.expanduser("~"), "Pictures", "Moby")
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, time.strftime("Capture %Y-%m-%d %H.%M.%S.png"))
+    im.save(out)
+    _allow(out)
+    copied = False
+    if copy and IS_WIN:
+        try:
+            ps = ("Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
+                  f"$i=[System.Drawing.Image]::FromFile('{out.replace(chr(39), chr(39) * 2)}');"
+                  "[System.Windows.Forms.Clipboard]::SetImage($i);$i.Dispose()")
+            subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], creationflags=O.NO_WINDOW, timeout=20)
+            copied = True
+        except Exception as e:
+            log_error(f"presse-papiers image: {e}")
+    elif copy and IS_MAC:
+        try:
+            subprocess.run(["osascript", "-e", f'set the clipboard to (read (POSIX file "{out}") as «class PNGf»)'], timeout=20)
+            copied = True
+        except Exception:
+            pass
+    return {"ok": True, "path": out, "name": os.path.basename(out), "copied": copied}
+
+
+# ---- enregistrement de l'écran
+def rec_mics():
+    return PT.RECORDER.mics()
+
+
+def rec_start(fps=30, mic="", hide=True):
+    mics = PT.RECORDER.mics()
+    mic = mic if mic in mics else ""
+    try:
+        ok = PT.RECORDER.start(int(fps) if str(fps) in ("15", "30", "60") else 30, mic)
+    except Exception as e:
+        return {"ok": False, "text": str(e)}
+    if ok and hide and WINDOW:
+        threading.Timer(0.6, WINDOW.minimize).start()
+    return {"ok": ok}
+
+
+def rec_stop():
+    out = PT.RECORDER.stop()
+    if out and os.path.exists(out):
+        _allow(out)
+        return {"ok": True, "path": out, "name": os.path.basename(out)}
+    return {"ok": False, "text": PT.RECORDER.error or "Aucun fichier enregistré."}
+
+
+# ---- dossiers surveillés et fin des tâches
+def watch_list():
+    out = []
+    for w in CORE.watcher.items():
+        t = TL.TOOLS.get(w["tool"])
+        out.append({"folder": w["folder"], "tool": w["tool"], "name": t["name"] if t else w["tool"],
+                    "family": t["family"] if t else "utils", "exists": os.path.isdir(w["folder"])})
+    return out
+
+
+def watch_add(tid, opts):
+    t = _tool(tid)
+    if t["kind"] != "files" or not t["per_file"]:
+        return {"ok": False, "text": "Cet outil ne peut pas surveiller un dossier."}
+    d = _dialog_folder()
+    if not d:
+        return {"ok": False, "text": ""}
+    o = _tool_opts(t, opts)
+    o.pop("_dir", None)
+    CORE.watcher.add(d, t["id"], {k: v for k, v in o.items() if not isinstance(v, bytes)})
+    return {"ok": True, "folder": d}
+
+
+def watch_remove(i):
+    CORE.watcher.remove(int(i))
+    return True
+
+
+def after_set(mode):
+    CORE.after.mode = mode if mode in ("none", "sleep", "shutdown") else "none"
+    CORE.after.count = -1
+    return CORE.after.state()
+
+
+
+def compare_view(jid, index=0):
+    """Avant / après d'un résultat d'image, pour le curseur de comparaison."""
+    j = CORE.tools.get(_txt(jid, 40))
+    try:
+        i = int(index)
+        src, out = j.files[i], j.outputs[i]
+    except Exception:
+        return None
+    if TL.kind_of(src) != "image" or TL.kind_of(out) != "image" or not os.path.isfile(out):
+        return None
+
+    def view(p, alpha):
+        im = TL._open_img(p)
+        im.thumbnail((1500, 1500), Image.LANCZOS)
+        if alpha and im.mode in ("RGBA", "LA", "P"):
+            buf = io.BytesIO()
+            im.convert("RGBA").save(buf, "PNG", compress_level=3)
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+        return _jpeg(im.convert("RGB"), 90)
+    try:
+        return {"before": view(src, False), "after": view(out, True), "name": os.path.basename(out),
+                "sizes": [TL.size_txt(src), TL.size_txt(out)]}
+    except Exception as e:
+        log_error(f"comparaison: {e}")
+        return None
+
+
 API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
@@ -2006,7 +2216,8 @@ API = [boot, state, task_action, download_add, download_analyze, download_clear,
        open_dependencies, app_update_check, app_update_install, app_update_restart, tool_pick, tool_pick_field,
        tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme,
        ia_state, ia_install, ia_remove, tool_needs, image_view, erase_start, tool_output_path, editor_open, editor_save,
-       reveal]
+       reveal, screen_capture, capture_load, capture_sensitive, color_at, capture_save, rec_mics, rec_start, rec_stop,
+       watch_list, watch_add, watch_remove, after_set, compare_view]
 
 
 # --------------------------------------------------------------------------
@@ -2118,6 +2329,12 @@ def selftest():
                 mods[m] = True
             except Exception as e:
                 mods[m] = str(e)[:80]
+        if IS_WIN:
+            try:
+                __import__("winrt.windows.media.ocr")
+                mods["winrt"] = True
+            except Exception as e:
+                mods["winrt"] = str(e)[:80]
         res["modules"] = mods
         import trimesh
         trimesh.creation.box().export(file_type="3mf")

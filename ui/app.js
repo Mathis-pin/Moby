@@ -184,9 +184,10 @@ function go(page, sub) {
   else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : page === "erase" ? "image" : page === "editor" ? "video" : PAGE_FAM[page];
+  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils"};
+  const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PFAM[page] || PAGE_FAM[page];
   setAccent(fam || "download");
-  const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || page === "erase" || page === "editor") ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
+  const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || PFAM[page]) ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
   for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", b.dataset.page === navKey);
   const root = document.getElementById("page");
   root.textContent = "";
@@ -372,11 +373,21 @@ PAGES.tasks = (root) => {
     el("p", {class: "sub", text: "Mets en pause, reprends plus tard (même un autre jour) ou annule. Ce qui tourne à la fermeture est gardé."})),
     btn("Retirer les terminées", {icon: "clear"}, async () => { await call("tasks_clear"); poll(); })));
   const stats = statsBlock();
+  const afterInfo = el("span", {class: "muted small"});
+  const afterSeg = seg([["none", "Ne rien faire"], ["sleep", "Mettre en veille"], ["shutdown", "Éteindre le PC"]], (ST && ST.after.mode) || "none",
+    async (v) => { await call("after_set", v); poll(); });
+  root.appendChild(el("div", {class: "card row", style: "gap:14px"}, el("b", {text: "Quand tout est fini"}), afterSeg, afterInfo, el("div", {class: "spacer"}),
+    btn("Annuler", {cls: "sm hidden", icon: "cancel"}, async () => { await call("after_set", "none"); afterSeg.setValue("none"); poll(); })));
   const live = taskList((t) => !["done", "error", "cancelled"].includes(t.state), "Rien en cours.");
   const done = taskList((t) => ["done", "error", "cancelled"].includes(t.state), "Rien de terminé pour l'instant.");
   root.append(stats, el("div", {class: "card"}, el("h2", {text: "En cours et en attente", style: "margin-bottom:12px"}), live),
     el("div", {class: "card"}, el("h2", {text: "Terminées", style: "margin-bottom:12px"}), done));
-  return {update: (st) => { stats.update(st); live.update(st); done.update(st); }};
+  return {update: (st) => {
+    stats.update(st); live.update(st); done.update(st);
+    const a = st.after; afterSeg.setValue(a.mode);
+    afterInfo.textContent = a.mode === "none" ? "" : a.count >= 0 ? `${a.mode === "shutdown" ? "Arrêt" : "Mise en veille"} dans ${a.count} s…` : a.armed ? "En attente de la fin des tâches." : "S'active dès qu'une tâche tourne.";
+    afterSeg.parentNode.lastChild.classList.toggle("hidden", !(a.count >= 0));
+  }};
 };
 
 /* ---- Télécharger */
@@ -1147,7 +1158,8 @@ PAGES.tool = (root, tid) => {
   const needs = BOOT.ia_needs[tid] ? needsBanner(tid) : null;
   if (needs) root.insertBefore(needs, root.children[1]);
   const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Réglages"}), form, note, prevBox,
-    el("div", {class: "row"}, runB), jobBox, result);
+    el("div", {class: "row"}, runB, t.kind === "files" && t.per_file ? btn("Surveiller un dossier", {cls: "ghost", icon: "folder", title: "Chaque fichier qui arrive dans ce dossier passera dans cet outil avec ces réglages"},
+      async () => { const r = await call("watch_add", tid, S.opts); if (r && r.ok) toast("Dossier surveillé : " + r.folder.split(/[\\/]/).pop() + ". Les résultats iront dans « Moby »."); else if (r && r.text) toast(r.text, true); }) : null), jobBox, result);
   if (!t.fields.length) right.firstChild.textContent = t.name;
   const showFiles = () => { const on = !optional || S.opts.mode === "read"; leftCol.classList.toggle("hidden", !on); grid.classList.toggle("single", !on); };
   const grid = el("div", {class: "grid2 toolgrid"}, leftCol, right);
@@ -1162,7 +1174,24 @@ PAGES.tool = (root, tid) => {
     const card = el("div", {class: "result " + (r.state === "error" ? "bad" : "")});
     if (r.state === "error") card.appendChild(el("p", {style: "margin:0;font-weight:600", text: r.error}));
     else if (r.summary) card.appendChild(el("p", {style: "margin:0;font-weight:600", text: r.summary}));
+    if (r.text) {
+      const ta = el("textarea", {class: "input", rows: 8, style: "height:auto;padding:12px;font-size:14px;line-height:1.5", readonly: true}); ta.value = r.text;
+      card.append(ta, el("div", {class: "row"}, btn("Copier le texte", {cls: "primary sm", icon: "copy"}, () => { call("clipboard_copy", r.text); toast("Texte copié"); })));
+    }
     for (const tb of r.tables) card.appendChild(tableEl(tb));
+    if (COMPARE_TOOLS.includes(tid) && r.outputs.length && r.state === "done") {
+      const cmpBox = el("div", {class: "col", style: "gap:8px"});
+      card.appendChild(cmpBox);
+      const showCmp = async (i) => {
+        const v = await call("compare_view", jid, i);
+        cmpBox.textContent = "";
+        if (!v) return;
+        const tabs = r.outputs.length > 1 ? el("div", {class: "row", style: "gap:6px"}, r.files.slice(0, 12).map((n, k) => {
+          const b = btn(n, {cls: "sm" + (k === i ? " primary" : "")}, () => showCmp(k)); return b; })) : null;
+        cmpBox.append(...[tabs, compareEl(v.before, v.after, ["Avant · " + v.sizes[0], "Après · " + v.sizes[1]])].filter(Boolean));
+      };
+      showCmp(0);
+    }
     if (r.outputs.length) {
       const outs = el("div", {class: "list"});
       r.outputs.slice(0, 50).forEach((o, i) => {
@@ -1430,10 +1459,17 @@ PAGES.erase = (root) => {
   const undoB = btn("Annuler", {cls: "", icon: "back"}, async () => { if (G.history.length > 1) { G.history.pop(); await load(G.history[G.history.length - 1], false); } });
   const clearB = btn("Effacer le pinceau", {cls: "", icon: "cancel"}, () => { cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); });
   const openB = btn("", {cls: "iconbtn", icon: "folder", title: "Afficher le fichier"}, () => G.path && call("reveal", G.path));
+  const cmpWrap = el("div", {class: "col hidden", style: "gap:8px"});
+  const cmpB = btn("Avant / après", {cls: "", icon: "eye"}, async () => {
+    if (!cmpWrap.classList.contains("hidden")) { cmpWrap.classList.add("hidden"); stage.classList.remove("hidden"); return; }
+    if (G.history.length < 2) return toast("Efface d'abord quelque chose.");
+    const a = await call("image_view", G.history[0]), b = await call("image_view", G.path);
+    cmpWrap.textContent = ""; cmpWrap.appendChild(compareEl(a.src, b.src)); cmpWrap.classList.remove("hidden"); stage.classList.add("hidden");
+  });
   const newB = btn("Autre photo", {cls: "ghost", icon: "plus"}, async () => { const p = await call("tool_pick", "erase"); if (p && p.length) load(p[0], true); });
   const info = el("span", {class: "muted small"});
-  const bar = el("div", {class: "card tight row hidden", style: "gap:14px"}, el("b", {text: "Pinceau"}), size, clearB, undoB, el("div", {class: "spacer"}), info, openB, newB, runB);
-  wrap.append(drop, bar, stage);
+  const bar = el("div", {class: "card tight row hidden", style: "gap:14px"}, el("b", {text: "Pinceau"}), size, clearB, undoB, el("div", {class: "spacer"}), info, cmpB, openB, newB, runB);
+  wrap.append(drop, bar, stage, cmpWrap);
   root.appendChild(wrap);
   async function load(p, fresh) {
     const v = await call("image_view", p);
@@ -1478,6 +1514,201 @@ PAGES.erase = (root) => {
     if (t.state === "error") return toast(t.error || "Erreur", true);
     call("tool_output_path", jid, 0).then(async (p) => { if (p) { G.history.push(p); cv.getContext("2d").clearRect(0, 0, cv.width, cv.height); await load(p, false); toast("Effacé. Tu peux continuer, c'est enregistré à chaque passage."); } });
   }, drop: (paths) => { if (paths.length) call("tool_filter", "erase", paths).then((p) => p && p.length ? load(p[0], true) : toast("Dépose une image.", true)); }};
+};
+
+
+/* ---------------------------------------------------------------- avant / après */
+function compareEl(before, after, labels) {
+  const a = el("img", {src: after, alt: "Après", draggable: "false"});
+  const b = el("img", {src: before, alt: "Avant", draggable: "false"});
+  const top = el("div", {class: "cmp-top"}, b);
+  const handle = el("div", {class: "cmp-h"}, el("i"));
+  const box = el("div", {class: "cmp"}, a, top, handle,
+    el("span", {class: "cmp-l l", text: (labels && labels[0]) || "Avant"}), el("span", {class: "cmp-l r", text: (labels && labels[1]) || "Après"}));
+  const set = (p) => { p = Math.max(0, Math.min(100, p)); box.style.setProperty("--p", p + "%"); };
+  set(50);
+  a.addEventListener("load", () => { box.style.aspectRatio = `${a.naturalWidth} / ${a.naturalHeight}`; });
+  const move = (e) => { const r = box.getBoundingClientRect(); set((e.clientX - r.left) / r.width * 100); };
+  let on = false;
+  box.addEventListener("pointerdown", (e) => { on = true; box.setPointerCapture(e.pointerId); move(e); });
+  box.addEventListener("pointermove", (e) => { if (on) move(e); });
+  box.addEventListener("pointerup", () => { on = false; });
+  return box;
+}
+const COMPARE_TOOLS = ["remove_bg", "product_photo", "image_compress", "upscale_image", "image_batch", "erase"];
+
+/* ---------------------------------------------------------------- capture d'écran */
+PAGES.capture = (root) => {
+  setAccent("utils");
+  const C = SAVED.cap || (SAVED.cap = {ops: [], tool: "blur", color: "#ff3b5c"});
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("utils")}); dot.appendChild(icon("image", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Capture d'écran"}), el("p", {class: "sub", text: "Capture, floute les infos sensibles, annote, puis copie ou enregistre."}))),
+    btn("Utilitaires", {cls: "sm ghost", icon: "back"}, () => go("fam:utils"))));
+  const img = el("img", {class: "cap-img", draggable: "false"});
+  const cv = el("canvas", {class: "cap-cv"});
+  const stage = el("div", {class: "cap-stage hidden"}, img, cv);
+  const shot = btn("Capturer l'écran", {cls: "primary", icon: "image"}, async () => {
+    shot.disabled = true; const r = await call("screen_capture"); shot.disabled = false;
+    if (!r || r.error) return toast((r && r.error) || "Capture impossible", true);
+    show(r);
+  });
+  const openB = btn("Ouvrir une image", {cls: "", icon: "folder"}, async () => { const r = await call("capture_load"); if (r) show(r); });
+  const toolSeg = seg([["blur", "Flouter"], ["box", "Encadrer"], ["arrow", "Flèche"], ["text", "Texte"], ["crop", "Recadrer"]], C.tool, (v) => { C.tool = v; });
+  const colorIn = el("input", {type: "color", value: C.color, class: "colorin"}); colorIn.addEventListener("input", () => { C.color = colorIn.value; draw(); });
+  const autoB = btn("Flouter les infos sensibles", {cls: "", icon: "eye"}, async () => {
+    autoB.disabled = true; const r = await call("capture_sensitive"); autoB.disabled = false;
+    if (!r || r.error) return toast((r && r.error) || "Analyse impossible", true);
+    for (const [x, y, w, h] of r) C.ops.push({k: "blur", x, y, w, h});
+    draw(); toast(r.length ? `${r.length} zone${r.length > 1 ? "s" : ""} floutée${r.length > 1 ? "s" : ""} (e-mails, téléphones, IBAN, cartes…)` : "Rien de sensible trouvé.");
+  });
+  const undoB = btn("", {cls: "iconbtn", icon: "back", title: "Annuler"}, () => { C.ops.pop(); draw(); });
+  const save = async (copy) => {
+    const r = await call("capture_save", C.ops, copy);
+    if (r && r.ok) toast((r.copied ? "Copiée dans le presse-papiers et enregistrée : " : "Enregistrée : ") + r.name);
+    return r;
+  };
+  const copyB = btn("Copier", {cls: "primary", icon: "copy"}, () => save(true));
+  const saveB = btn("Enregistrer", {cls: "", icon: "check"}, async () => { const r = await save(false); if (r && r.ok) call("reveal", r.path); });
+  const bar = el("div", {class: "card tight row hidden", style: "gap:10px"}, toolSeg, colorIn, autoB, undoB, el("div", {class: "spacer"}), saveB, copyB);
+  root.append(el("div", {class: "row"}, shot, openB, el("span", {class: "muted small", text: "Moby se cache le temps de la capture."})), bar, stage);
+  function show(r) {
+    C.ops = []; C.w = r.w; C.h = r.h; img.src = r.src;
+    img.onload = () => { cv.width = r.w; cv.height = r.h; draw(); };
+    stage.classList.remove("hidden"); bar.classList.remove("hidden");
+  }
+  function draw() {
+    const g = cv.getContext("2d"); g.clearRect(0, 0, cv.width, cv.height);
+    const lw = Math.max(3, cv.width / 500);
+    for (const o of C.ops) {
+      g.strokeStyle = o.c || C.color; g.fillStyle = o.c || C.color; g.lineWidth = lw;
+      if (o.k === "blur") { g.fillStyle = "rgba(120,120,140,.85)"; g.fillRect(o.x, o.y, o.w, o.h); g.strokeStyle = "#fff"; g.setLineDash([lw * 2, lw * 2]); g.strokeRect(o.x, o.y, o.w, o.h); g.setLineDash([]); }
+      else if (o.k === "box") { g.beginPath(); g.roundRect(o.x, o.y, o.w, o.h, 6); g.stroke(); }
+      else if (o.k === "arrow") { const x2 = o.x + o.w, y2 = o.y + o.h, a = Math.atan2(o.h, o.w), L = lw * 5;
+        g.lineWidth = lw * 1.3; g.beginPath(); g.moveTo(o.x, o.y); g.lineTo(x2, y2); g.stroke();
+        g.beginPath(); g.moveTo(x2, y2); g.lineTo(x2 - L * Math.cos(a - .45), y2 - L * Math.sin(a - .45)); g.lineTo(x2 - L * Math.cos(a + .45), y2 - L * Math.sin(a + .45)); g.fill(); }
+      else if (o.k === "text") { g.font = `700 ${o.s}px Inter, Arial`; g.textBaseline = "top"; g.fillStyle = "#000"; g.fillText(o.t, o.x + 2, o.y + 2); g.fillStyle = o.c; g.fillText(o.t, o.x, o.y); }
+      else if (o.k === "crop") { g.fillStyle = "rgba(0,0,0,.5)"; g.fillRect(0, 0, cv.width, cv.height); g.clearRect(o.x, o.y, o.w, o.h); g.strokeStyle = "#fff"; g.strokeRect(o.x, o.y, o.w, o.h); }
+    }
+  }
+  let start = null, cur = null;
+  const pos = (e) => { const b = cv.getBoundingClientRect(); return [(e.clientX - b.left) * cv.width / b.width, (e.clientY - b.top) * cv.height / b.height]; };
+  cv.addEventListener("pointerdown", (e) => {
+    const [x, y] = pos(e);
+    if (C.tool === "text") {
+      const t = window.prompt("Texte :"); if (t) { C.ops.push({k: "text", x, y, s: Math.round(cv.width / 45), t, c: C.color}); draw(); } return;
+    }
+    if (C.tool === "crop") C.ops = C.ops.filter((o) => o.k !== "crop");
+    start = [x, y]; cur = {k: C.tool, x, y, w: 0, h: 0, c: C.color}; C.ops.push(cur); cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener("pointermove", (e) => { if (!cur) return; const [x, y] = pos(e); cur.w = x - start[0]; cur.h = y - start[1]; draw(); });
+  cv.addEventListener("pointerup", () => {
+    if (cur && cur.k !== "arrow") { if (cur.w < 0) { cur.x += cur.w; cur.w = -cur.w; } if (cur.h < 0) { cur.y += cur.h; cur.h = -cur.h; } }
+    if (cur && Math.abs(cur.w) + Math.abs(cur.h) < 6) C.ops.pop();
+    cur = null; draw();
+  });
+  return {};
+};
+
+/* ---------------------------------------------------------------- pipette */
+PAGES.picker = (root) => {
+  setAccent("utils");
+  const K = SAVED.picker || (SAVED.picker = {list: []});
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("utils")}); dot.appendChild(icon("eye", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Pipette"}), el("p", {class: "sub", text: "Prends une couleur n'importe où sur ton écran : HEX, RGB, HSL et CMJN pour l'impression."}))),
+    btn("Utilitaires", {cls: "sm ghost", icon: "back"}, () => go("fam:utils"))));
+  const img = el("img", {class: "cap-img", draggable: "false", style: "cursor:crosshair"});
+  const lens = el("div", {class: "lens hidden"});
+  const stage = el("div", {class: "cap-stage hidden"}, img, lens);
+  const res = el("div", {class: "col", style: "gap:10px"});
+  const shot = btn("Capturer l'écran", {cls: "primary", icon: "eye"}, async () => {
+    const r = await call("screen_capture"); if (!r || r.error) return toast((r && r.error) || "Capture impossible", true);
+    K.w = r.w; K.h = r.h; img.src = r.src; stage.classList.remove("hidden");
+  });
+  root.append(el("div", {class: "row"}, shot, el("span", {class: "muted small", text: "Puis clique sur la couleur voulue. La loupe aide à viser."})),
+    el("div", {class: "grid2", style: "grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)"}, stage, el("div", {class: "card col", style: "align-self:start"}, el("h2", {text: "Couleurs"}), res)));
+  const xy = (e) => { const b = img.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * K.w, (e.clientY - b.top) / b.height * K.h, e.clientX - b.left, e.clientY - b.top]; };
+  img.addEventListener("mousemove", (e) => {
+    const [, , px, py] = xy(e), z = 8;
+    lens.classList.remove("hidden"); lens.style.left = px + 18 + "px"; lens.style.top = py + 18 + "px";
+    lens.style.backgroundImage = `url(${img.src})`; lens.style.backgroundSize = `${img.width * z}px ${img.height * z}px`;
+    lens.style.backgroundPosition = `${-px * z + 60}px ${-py * z + 60}px`;
+  });
+  img.addEventListener("mouseleave", () => lens.classList.add("hidden"));
+  img.addEventListener("click", async (e) => {
+    const [x, y] = xy(e); const c = await call("color_at", x, y); if (!c) return;
+    K.list.unshift(c); K.list = K.list.slice(0, 12); draw(); call("clipboard_copy", c.hex); toast(`${c.hex} copié`);
+  });
+  function draw() {
+    res.textContent = "";
+    if (!K.list.length) res.appendChild(el("p", {class: "muted", text: "Aucune couleur pour l'instant."}));
+    for (const c of K.list) {
+      const sw = el("div", {class: "swatch", style: "background:" + c.hex});
+      const line = (k, v) => { const b = el("button", {class: "chip", type: "button", title: "Copier"}, el("span", {class: "muted", text: k}), el("b", {text: v})); b.addEventListener("click", () => { call("clipboard_copy", v); toast(v + " copié"); }); return b; };
+      res.appendChild(el("div", {class: "row", style: "gap:12px;align-items:flex-start"}, sw, el("div", {class: "row", style: "gap:6px"},
+        line("HEX", c.hex), line("RGB", c.rgb), line("HSL", c.hsl), line("CMJN", c.cmjn))));
+    }
+  }
+  draw();
+  return {};
+};
+
+/* ---------------------------------------------------------------- enregistrement de l'écran */
+PAGES.record = (root) => {
+  setAccent("video");
+  const R = SAVED.rec || (SAVED.rec = {fps: "30", mic: "", hide: true});
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("video")}); dot.appendChild(icon("video", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Enregistrer l'écran"}), el("p", {class: "sub", text: "Filme ton écran, avec ou sans ta voix. La vidéo va dans Vidéos › Moby."}))),
+    btn("Vidéo", {cls: "sm ghost", icon: "back"}, () => go("fam:video"))));
+  const micBox = el("div");
+  call("rec_mics").then((m) => { micBox.appendChild(select([["", "Sans son"]].concat((m || []).map((x) => [x, x])), R.mic, (v) => { R.mic = v; })); });
+  const big = el("button", {class: "recbtn", type: "button"}, el("i"), el("b", {text: "Démarrer"}));
+  const timer = el("div", {class: "rectime", text: "00:00"});
+  const last = el("div", {class: "col"});
+  big.addEventListener("click", async () => {
+    if (ST && ST.rec.on) {
+      const r = await call("rec_stop");
+      if (r && r.ok) { last.textContent = ""; last.appendChild(el("div", {class: "result"}, el("b", {text: r.name}),
+        el("div", {class: "row"}, btn("Afficher", {cls: "sm", icon: "folder"}, () => call("reveal", r.path))))); }
+      else toast((r && r.text) || "Erreur", true);
+    } else {
+      const r = await call("rec_start", R.fps, R.mic, R.hide); if (!r || !r.ok) toast((r && r.text) || "Démarrage impossible", true);
+    }
+    poll();
+  });
+  root.appendChild(el("div", {class: "grid2"}, el("div", {class: "card col", style: "gap:16px"}, field("Images par seconde", seg([["15", "15"], ["30", "30"], ["60", "60"]], R.fps, (v) => { R.fps = v; })),
+    field("Micro", micBox), toggle("Cacher Moby pendant l'enregistrement", R.hide, (v) => { R.hide = v; })),
+    el("div", {class: "card col", style: "align-items:center;justify-content:center;gap:14px"}, big, timer, last)));
+  return {update: (st) => {
+    const on = st.rec.on; big.classList.toggle("on", on); big.lastChild.textContent = on ? "Arrêter" : "Démarrer";
+    const s = st.rec.secs; timer.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+    if (st.rec.error && st.rec.error !== R.err) { R.err = st.rec.error; toast(st.rec.error, true); }
+  }};
+};
+
+/* ---------------------------------------------------------------- dossiers surveillés */
+PAGES.watch = (root) => {
+  setAccent("utils");
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("utils")}); dot.appendChild(icon("folder", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Dossiers surveillés"}), el("p", {class: "sub", text: "Tout fichier qui arrive dans le dossier passe tout seul dans l'outil choisi, avec tes réglages."}))),
+    btn("Utilitaires", {cls: "sm ghost", icon: "back"}, () => go("fam:utils"))));
+  const list = el("div", {class: "list"});
+  root.append(el("div", {class: "card col"}, el("p", {class: "muted", style: "margin:0",
+    text: "Pour en ajouter un : ouvre un outil (compresser une image, normaliser le son, détourer…), règle-le, puis clique sur « Surveiller un dossier ». Les résultats vont dans un sous-dossier « Moby »."}), list));
+  async function load() {
+    const w = await call("watch_list"); list.textContent = "";
+    if (!w || !w.length) list.appendChild(el("div", {class: "empty", text: "Aucun dossier surveillé."}));
+    (w || []).forEach((x, i) => {
+      const b = el("div", {class: "badge", style: "background:" + famColor(x.family)}); b.appendChild(icon("folder", 16));
+      list.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: x.folder}), el("span", {text: "→ " + x.name + (x.exists ? "" : " · dossier introuvable")})),
+        btn("Ouvrir l'outil", {cls: "sm"}, () => go("tool:" + x.tool)), btn("", {cls: "sm iconbtn danger", icon: "trash", title: "Arrêter de surveiller"}, async () => { await call("watch_remove", i); load(); })));
+    });
+  }
+  load();
+  return {};
 };
 
 /* ---------------------------------------------------------------- thème clair / sombre */

@@ -338,3 +338,35 @@ html[data-theme=dark] .toast{background:#2a2466}
 .er-img{max-width:100%;max-height:68vh;display:block;user-select:none;-webkit-user-drag:none}
 .er-mask{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
 input[type=range]{accent-color:var(--accent)}
+/* ---- avant / après */
+.cmp{--p:50%;position:relative;width:100%;max-height:70vh;border-radius:16px;overflow:hidden;user-select:none;touch-action:none;cursor:ew-resize;
+  background:repeating-conic-gradient(var(--soft2) 0 25%,var(--surface) 0 50%) 0 0/22px 22px}
+.cmp>img,.cmp-top>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.cmp>img{position:relative;display:block}
+.cmp-top{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--p)) 0 0);background:inherit}
+.cmp-h{position:absolute;top:0;bottom:0;left:var(--p);width:0;pointer-events:none}
+.cmp-h::before{content:"";position:absolute;top:0;bottom:0;left:-1px;width:2px;background:#fff;box-shadow:0 0 8px rgba(0,0,0,.45)}
+.cmp-h i{position:absolute;top:50%;left:-18px;width:36px;height:36px;margin-top:-18px;border-radius:50%;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.cmp-h i::before,.cmp-h i::after{content:"";position:absolute;top:12px;border:6px solid transparent}
+.cmp-h i::before{left:4px;border-right-color:#14113a}
+.cmp-h i::after{right:4px;border-left-color:#14113a}
+.cmp-l{position:absolute;top:12px;font-size:12px;font-weight:700;color:#fff;background:rgba(20,17,58,.72);padding:4px 10px;border-radius:999px;pointer-events:none}
+.cmp-l.l{left:12px}.cmp-l.r{right:12px}
+/* ---- capture, pipette */
+.cap-stage{position:relative;align-self:flex-start;max-width:100%;border-radius:14px;overflow:hidden;line-height:0;box-shadow:0 1px 3px var(--shadow)}
+.cap-img{max-width:100%;max-height:70vh;display:block;user-select:none}
+.cap-cv{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
+.lens{position:absolute;width:120px;height:120px;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 16px rgba(0,0,0,.4);pointer-events:none;
+  background-repeat:no-repeat;image-rendering:pixelated}
+.lens::after{content:"";position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;border:1px solid #fff;outline:1px solid #000}
+.swatch{width:54px;height:54px;border-radius:14px;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.1)}
+.chip{border:0;background:var(--soft);border-radius:10px;padding:6px 10px;display:flex;gap:6px;align-items:baseline;color:var(--text);font-size:13px}
+.chip:hover{background:var(--accent-soft)}
+/* ---- enregistrement */
+.recbtn{width:150px;height:150px;border-radius:50%;border:0;background:var(--soft2);color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-size:16px}
+.recbtn i{width:44px;height:44px;border-radius:50%;background:#ff3b5c;transition:border-radius .2s}
+.recbtn.on{background:#ffe4ea}
+.recbtn.on i{border-radius:8px;animation:recpulse 1.2s ease-in-out infinite}
+@keyframes recpulse{50%{opacity:.55}}
+.rectime{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+html[data-theme=dark] .recbtn.on{background:#3d1624}
