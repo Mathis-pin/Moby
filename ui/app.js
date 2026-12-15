@@ -55,6 +55,9 @@ const ICONS = {
   spark: "M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
   link: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
   back: "M15 5l-7 7 7 7",
+  up: "M6 15l6-6 6 6",
+  down: "M6 9l6 6 6-6",
+  moon: "M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.6v.2",
   chip: "M7 7h10v10H7zM10 2v3M14 2v3M10 19v3M14 19v3M2 10h3M2 14h3M19 10h3M19 14h3",
@@ -132,23 +135,27 @@ const FAM = {
   library:  ["#6a45f5", "#5733e6", "#efeaff", "#4b2bd6", "#a58bff"],
 };
 function famColor(id) { return (FAM[id] || FAM.download)[0]; }
+function isDark() { return document.documentElement.dataset.theme === "dark"; }
 function setAccent(id) {
-  const f = FAM[id] || FAM.download, r = document.documentElement.style;
-  r.setProperty("--accent", f[0]); r.setProperty("--accent-h", f[1]); r.setProperty("--accent-soft", f[2]); r.setProperty("--accent-ink", f[3]);
+  const f = FAM[id] || FAM.download, r = document.documentElement.style, d = isDark();
+  r.setProperty("--accent", f[0]); r.setProperty("--accent-h", f[1]);
+  r.setProperty("--accent-soft", d ? f[0] + "2e" : f[2]); r.setProperty("--accent-ink", d ? f[4] : f[3]);
 }
+function famSoft(id) { const f = FAM[id] || FAM.download; return isDark() ? f[0] + "2e" : f[2]; }
+function famInk(id) { const f = FAM[id] || FAM.download; return isDark() ? f[4] : f[3]; }
 const PAGE_FAM = {download: "download", convert: "convert", upscale: "video"};
 function famIcon(id) { return ({download: "download", convert: "convert", video: "spark", audio: "audio", image: "image",
   pdf: "pdf", files: "files", "3d": "3d", utils: "utils", library: "library"})[id] || "plus"; }
-const NAV_FAM = {download: "download", convert: "convert", upscale: "video", "soon:audio": "audio", "soon:image": "image",
-  "soon:pdf": "pdf", "soon:files": "files", "soon:3d": "3d", "soon:utils": "utils"};
+const NAV_FAM = {download: "download", "fam:convert": "convert", "fam:video": "video", "fam:audio": "audio", "fam:image": "image",
+  "fam:pdf": "pdf", "fam:files": "files", "fam:3d": "3d", "fam:utils": "utils"};
 
 /* ---------------------------------------------------------------- navigation */
 const NAV = [
   ["home", "Accueil", "home"], ["tasks", "Tâches", "tasks"],
   ["-", "OUTILS"],
-  ["download", "Télécharger", "download"], ["convert", "Convertir", "convert"], ["upscale", "Vidéo", "video"],
-  ["soon:audio", "Audio", "audio"], ["soon:image", "Image", "image"], ["soon:pdf", "Documents et PDF", "pdf"],
-  ["soon:files", "Fichiers", "files"], ["soon:3d", "3D", "3d"], ["soon:utils", "Utilitaires", "utils"],
+  ["download", "Télécharger", "download"], ["fam:convert", "Convertir", "convert"], ["fam:video", "Vidéo", "video"],
+  ["fam:audio", "Audio", "audio"], ["fam:image", "Image", "image"], ["fam:pdf", "Documents et PDF", "pdf"],
+  ["fam:files", "Fichiers", "files"], ["fam:3d", "3D", "3d"], ["fam:utils", "Utilitaires", "utils"],
   ["-", ""],
   ["library", "Bibliothèque", "library"], ["settings", "Paramètres", "settings"],
 ];
@@ -171,21 +178,19 @@ function renderSide() {
     el("span", {id: "sideEnv", text: ""}), el("span", {text: "Version " + BOOT.version})));
 }
 function go(page, sub) {
-  if (page.startsWith("soon:")) { PAGE = "home"; SAVED.homeFamily = page.slice(5); page = "home"; }
+  let arg = sub;
+  if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
+  else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  setAccent(PAGE_FAM[page] || "download");
-  for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", !!(b.dataset.page === page ||
-    (page === "home" && SAVED.homeFamily && b.dataset.page === "soon:" + SAVED.homeFamily)));
+  const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PAGE_FAM[page];
+  setAccent(fam || "download");
+  const navKey = page === "fam" ? "fam:" + arg : page === "tool" ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
+  for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", b.dataset.page === navKey);
   const root = document.getElementById("page");
   root.textContent = "";
-  VIEW = PAGES[page] ? PAGES[page](root, sub) : PAGES.home(root);
+  VIEW = PAGES[page] ? PAGES[page](root, arg) : PAGES.home(root);
   document.getElementById("main").scrollTop = 0;
   if (ST && VIEW && VIEW.update) VIEW.update(ST);
-  if (SAVED.homeFamily && page === "home") {
-    const t = document.getElementById("fam-" + SAVED.homeFamily);
-    if (t) setTimeout(() => t.scrollIntoView({behavior: "smooth", block: "start"}), 30);
-  }
-  SAVED.homeFamily = null;
 }
 
 /* ---------------------------------------------------------------- tâches (ligne réutilisable) */
@@ -193,11 +198,11 @@ const STATE_PILL = {running: ["run", "En cours"], queued: ["wait", "En attente"]
   stopped: ["pause", "Mis de côté"], done: ["ok", "Terminé"], error: ["bad", "Échec"], cancelled: ["wait", "Annulé"]};
 const ACT_LABEL = {pause: ["Pause", "pause"], resume: ["Reprendre", "resume"], stop: ["Reprendre plus tard", "stop"],
   cancel: ["Annuler", "cancel"], retry: ["Réessayer", "retry"], open: ["Ouvrir", "open"], folder: ["Dossier", "folder"],
-  clear: ["Retirer", "clear"]};
+  clear: ["Retirer", "clear"], see: ["Voir le résultat", "eye"]};
 function taskRow(t) {
   const row = el("div", {class: "task"});
   const F = FAM[t.family] || FAM.download;
-  row.style.cssText = `--accent:${F[0]};--accent-soft:${F[2]};--accent-ink:${F[3]}`;
+  row.style.cssText = `--accent:${F[0]};--accent-soft:${famSoft(t.family)};--accent-ink:${famInk(t.family)}`;
   const ic = el("div", {class: "ticon", style: "background:" + famColor(t.family)}); ic.appendChild(icon(famIcon(t.family), 20));
   const title = el("div", {class: "title"}), pct = el("div", {class: "pct"});
   const pop = el("div", {class: "pop", role: "tooltip"});
@@ -238,8 +243,11 @@ function taskRow(t) {
       acts.dataset.k = key; acts.textContent = "";
       for (const a of t.actions) {
         const [l, ic2] = ACT_LABEL[a] || [a, "plus"];
-        const b = btn(a === "stop" || a === "resume" || a === "retry" || a === "open" ? l : "", {cls: "sm" + (a === "cancel" ? " danger" : ""), icon: ic2, title: l},
-          async () => { b.disabled = true; await call("task_action", t.id, a); b.disabled = false; poll(); });
+        const b = btn(a === "stop" || a === "resume" || a === "retry" || a === "open" || a === "see" ? l : "", {cls: "sm" + (a === "cancel" ? " danger" : ""), icon: ic2, title: l},
+          async () => {
+            if (a === "see" || (t.tool && PAGE !== "tool" && (a === "open" || a === "folder") && false)) { SAVED["tool_" + t.tool] = Object.assign(SAVED["tool_" + t.tool] || {files: [], opts: {}}, {job: t.job, shown: null}); go("tool:" + t.tool); return; }
+            b.disabled = true; await call("task_action", t.id, a); b.disabled = false; poll();
+          });
         if (!b.textContent) b.classList.add("iconbtn");
         acts.appendChild(b);
       }
@@ -306,15 +314,17 @@ PAGES.home = (root) => {
     const dot = el("div", {class: "dot", style: "background:" + famColor(f.id)}); dot.appendChild(icon(famIcon(f.id), 17));
     const tools = el("div", {class: "tools"});
     for (const t of f.tools) {
-      const b = el("button", {class: "tool" + (t.page ? "" : " soon"), type: "button", style: "--fc:" + FAM[f.id][2] + ";--fi:" + FAM[f.id][3]},
+      const b = el("button", {class: "tool" + (t.page ? "" : " soon"), type: "button", style: "--fc:" + famSoft(f.id) + ";--fi:" + famInk(f.id)},
         el("b", null, t.name, t.page ? null : el("i", {class: "soon-tag", text: "Bientôt"})), el("span", {text: t.desc}));
       b.dataset.q = (f.name + " " + t.name + " " + t.desc).toLowerCase();
       if (t.page) b.addEventListener("click", () => go(t.page === "search" || t.page === "history" ? "download" : t.page, t.page));
       else b.addEventListener("click", () => toast(t.name + " arrive très bientôt."));
+      if (t.page && t.page.startsWith("tool:") && TOOL[t.page.slice(5)]) b.dataset.q += " " + TOOL[t.page.slice(5)].desc.toLowerCase();
       tools.appendChild(b);
     }
     const ready = f.tools.filter((t) => t.page).length;
-    const card = el("section", {class: "card fam", id: "fam-" + f.id}, el("div", {class: "fam-head"}, dot, el("h2", {text: f.name}),
+    const h2 = el("h2", {text: f.name, class: "linkish"}); h2.addEventListener("click", () => go("fam:" + f.id));
+    const card = el("section", {class: "card fam", id: "fam-" + f.id}, el("div", {class: "fam-head"}, dot, h2,
       el("span", {class: "muted", style: "font-size:13px", text: `${f.tools.length} outil${f.tools.length > 1 ? "s" : ""}` + (ready && ready < f.tools.length ? ` · ${ready} prêt${ready > 1 ? "s" : ""}` : "")})), tools);
     card.weight = 70 + Math.ceil(f.tools.length / 2) * 64;
     cards.push(card);
@@ -358,7 +368,7 @@ PAGES.home = (root) => {
 PAGES.tasks = (root) => {
   root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Tâches"}),
     el("p", {class: "sub", text: "Mets en pause, reprends plus tard (même un autre jour) ou annule. Ce qui tourne à la fermeture est gardé."})),
-    btn("Retirer les terminées", {icon: "clear"}, async () => { await call("download_clear"); poll(); })));
+    btn("Retirer les terminées", {icon: "clear"}, async () => { await call("tasks_clear"); poll(); })));
   const stats = statsBlock();
   const live = taskList((t) => !["done", "error", "cancelled"].includes(t.state), "Rien en cours.");
   const done = taskList((t) => ["done", "error", "cancelled"].includes(t.state), "Rien de terminé pour l'instant.");
@@ -905,6 +915,9 @@ PAGES.settings = (root) => {
         field("Téléchargements en même temps", seg([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], s.max_parallel, (v) => save({max_parallel: Number(v)})))),
       toggle("Ouvrir le dossier à la fin d'un téléchargement", s.open_folder, (v) => save({open_folder: v})),
       toggle("Accepter les playlists entières quand je colle un lien", s.allow_playlist, (v) => save({allow_playlist: v}))),
+    el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Apparence"}),
+      field("Thème", seg([["auto", "Comme Windows / macOS"], ["light", "Clair"], ["dark", "Sombre"]], BOOT.theme || "auto",
+        async (v) => { BOOT.theme = await call("set_theme", v) || v; applyTheme(); go("settings"); }))),
     el("div", {class: "card col", style: "gap:16px"}, el("div", {class: "row"}, el("h2", {text: "Mises à jour (yt-dlp et FFmpeg)"}), el("div", {class: "spacer"}), last),
       toggle("Mettre à jour automatiquement", s.auto_update, (v) => save({auto_update: v})),
       el("div", {class: "row", style: "gap:22px"},
@@ -942,6 +955,228 @@ PAGES.settings = (root) => {
   }};
 };
 
+
+/* ---------------------------------------------------------------- pages d'outils (construites depuis leur description) */
+const TOOL = {};
+function famName(id) { const f = BOOT.catalog.find((x) => x.id === id); return f ? f.name : ""; }
+
+PAGES.fam = (root, fid) => {
+  const f = BOOT.catalog.find((x) => x.id === fid);
+  if (!f) return PAGES.home(root);
+  const dot = el("div", {class: "ticon", style: "background:" + famColor(f.id)}); dot.appendChild(icon(famIcon(f.id), 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: f.name}), el("p", {class: "sub", text: `${f.tools.length} outils · tout se passe sur ton ordinateur`})))));
+  const grid = el("div", {class: "famgrid"});
+  for (const t of f.tools) {
+    const spec = t.page && t.page.startsWith("tool:") ? TOOL[t.page.slice(5)] : null;
+    const b = el("button", {class: "bigtool" + (t.page ? "" : " soon"), type: "button", style: `--fc:${famSoft(f.id)};--fi:${famInk(f.id)}`},
+      el("b", null, t.name, t.page ? null : el("i", {class: "soon-tag", text: "Bientôt"})),
+      el("span", {text: spec ? spec.desc : t.desc}));
+    b.addEventListener("click", () => t.page ? go(t.page === "search" || t.page === "history" ? "download" : t.page, t.page) : toast(t.name + " arrive très bientôt."));
+    grid.appendChild(b);
+  }
+  root.appendChild(grid);
+  return {};
+};
+
+function fieldVisible(f, o) {
+  if (!f.show) return true;
+  return Object.entries(f.show).every(([k, v]) => Array.isArray(v) ? v.includes(String(o[k])) : String(o[k]) === String(v));
+}
+
+PAGES.tool = (root, tid) => {
+  const t = TOOL[tid];
+  if (!t) return PAGES.home(root);
+  const S = SAVED["tool_" + tid] || (SAVED["tool_" + tid] = {files: [], opts: {}, job: null, sel: 0});
+  for (const f of t.fields) if (!(f.key in S.opts)) S.opts[f.key] = f.default;
+  const dot = el("div", {class: "ticon", style: "background:" + famColor(t.family)}); dot.appendChild(icon(famIcon(t.family), 22));
+  const back = btn(famName(t.family), {cls: "sm ghost", icon: "back"}, () => go("fam:" + t.family));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: t.name}), el("p", {class: "sub", text: t.desc}))), back));
+
+  // ---- fichiers
+  const list = el("div", {class: "list"});
+  const info = el("div", {class: "col", style: "gap:8px"});
+  const countTxt = el("span", {class: "muted small"});
+  const isFolder = t.kind === "folder", optional = t.kind === "optional";
+  const bigI = el("div", {class: "big"}); bigI.appendChild(icon(isFolder ? "folder" : "plus", 28));
+  const drop = el("div", {class: "drop", tabindex: "0"}, bigI, el("div", null,
+    el("h2", {text: isFolder ? "Choisis un dossier" : (t.multi ? "Glisse tes fichiers ici" : "Glisse ton fichier ici")}),
+    el("p", {class: "muted", style: "margin:4px 0 0", text: isFolder ? "ou dépose-le sur la fenêtre." : `ou clique pour choisir · ${t.accept_label}`})));
+  drop.addEventListener("click", async () => { const p = await call("tool_pick", tid); if (p && p.length) addFiles(p); });
+  const clearB = btn("Vider", {cls: "sm", icon: "trash"}, () => { S.files = []; drawFiles(); });
+  const filesCard = el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"},
+    el("h2", {text: isFolder ? "Dossier" : "Fichiers"}), countTxt, el("div", {class: "spacer"}), clearB), list);
+  const leftCol = el("div", {class: "col", style: "gap:18px"}, drop, filesCard, info);
+
+  function addFiles(paths) {
+    if (!t.multi || isFolder) S.files = [];
+    for (const p of paths) if (!S.files.includes(p)) S.files.push(p);
+    if (!t.multi) S.files = S.files.slice(-1);
+    drawFiles(); inspect(); preview();
+  }
+  const ordered = !t.per_file;
+  function drawFiles() {
+    list.textContent = "";
+    countTxt.textContent = S.files.length > 1 ? `${S.files.length} fichiers` : "";
+    clearB.classList.toggle("hidden", !S.files.length);
+    if (!S.files.length) list.appendChild(el("div", {class: "empty", text: isFolder ? "Aucun dossier choisi." : "Aucun fichier pour l'instant."}));
+    S.files.forEach((p, i) => {
+      const name = p.split(/[\\/]/).pop();
+      const b = el("div", {class: "badge", style: "background:" + famColor(t.family)}); b.appendChild(icon(isFolder ? "folder" : famIcon(t.family), 16));
+      const tools = el("div", {class: "row", style: "gap:2px;flex:none"});
+      if (ordered && S.files.length > 1) {
+        tools.append(btn("", {cls: "sm iconbtn ghost", icon: "up", title: "Monter", disabled: i === 0}, () => { S.files.splice(i - 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }),
+          btn("", {cls: "sm iconbtn ghost", icon: "down", title: "Descendre", disabled: i === S.files.length - 1}, () => { S.files.splice(i + 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }));
+      }
+      tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawFiles(); inspect(); preview(); }));
+      const row = el("div", {class: "li" + (i === S.sel && t.has_inspect && S.files.length > 1 ? " sel" : "")}, b,
+        el("div", {class: "grow"}, el("b", {text: (ordered && S.files.length > 1 ? `${i + 1}. ` : "") + name}), el("span", {text: p})), tools);
+      if (t.has_inspect) row.addEventListener("click", (e) => { if (e.target.closest("button")) return; S.sel = i; drawFiles(); inspect(); });
+      list.appendChild(row);
+    });
+  }
+  async function inspect() {
+    info.textContent = "";
+    if (!t.has_inspect || !S.files.length) return;
+    const p = S.files[Math.min(S.sel, S.files.length - 1)];
+    const r = await call("tool_inspect", tid, p);
+    if (!r) return;
+    if (r.values) { for (const [k, v] of Object.entries(r.values)) S.opts[k] = v; drawFields(); }
+    const card = el("div", {class: "card col", style: "gap:10px"});
+    if (r.info) card.appendChild(el("p", {class: "muted", style: "margin:0", text: r.info}));
+    if (r.table) card.appendChild(tableEl(r.table));
+    if (card.children.length) info.appendChild(card);
+  }
+
+  // ---- réglages
+  const form = el("div", {class: "col", style: "gap:16px"});
+  const prevBox = el("div", {class: "col"});
+  const runB = btn(t.button || "Lancer", {cls: "primary", icon: famIcon(t.family)}, start);
+  const note = t.note ? el("p", {class: "muted small", style: "margin:0", text: t.note}) : null;
+  const jobBox = el("div", {class: "tasks"});
+  const result = el("div", {class: "col", style: "gap:12px"});
+  function drawFields() {
+    form.textContent = "";
+    for (const f of t.fields) {
+      if (!fieldVisible(f, S.opts)) continue;
+      const set = (v) => { S.opts[f.key] = v; if (t.fields.some((x) => x.show && f.key in x.show)) drawFields(); preview(); };
+      const v = S.opts[f.key];
+      let c;
+      if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
+      else if (f.type === "select") c = select(f.options, v, set);
+      else if (f.type === "toggle") { form.appendChild(toggle(f.label, v, set)); continue; }
+      else if (f.type === "number") {
+        const inp = el("input", {class: "input", type: "number", min: f.min, max: f.max, step: f.step || 1, value: v, style: "width:140px"});
+        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; preview(); });
+        c = el("div", {class: "row"}, inp, f.unit ? el("span", {class: "muted", text: f.unit}) : null);
+      } else if (f.type === "color") {
+        const inp = el("input", {type: "color", value: v, class: "colorin"});
+        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; });
+        c = el("div", {class: "row"}, inp, el("span", {class: "muted small", text: v}));
+        inp.addEventListener("input", () => { c.lastChild.textContent = inp.value; });
+      } else if (f.type === "file" || f.type === "dir") {
+        const name = el("span", {class: "grow", style: "font-weight:600;word-break:break-all", text: v ? v.split(/[\\/]/).pop() || v : (f.type === "dir" ? "À côté des fichiers d'origine" : "Aucun")});
+        c = el("div", {class: "row"}, name, btn("Choisir…", {cls: "sm", icon: "folder"}, async () => { const p = await call("tool_pick_field", tid, f.key); if (p) set(p); }),
+          v ? btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => set("")) : null);
+      } else if (f.type === "textarea") {
+        c = el("textarea", {class: "input", rows: 3, placeholder: f.placeholder || "", style: "height:auto;padding:12px 14px;resize:vertical"});
+        c.value = v || ""; c.addEventListener("input", () => { S.opts[f.key] = c.value; });
+      } else {
+        c = el("input", {class: "input", type: f.type === "password" ? "password" : "text", placeholder: f.placeholder || "", value: v || "", autocomplete: "off"});
+        c.addEventListener("input", () => { S.opts[f.key] = c.value; preview(); });
+      }
+      form.appendChild(field(f.label, c));
+    }
+  }
+  let pt = null;
+  function preview() {
+    if (!t.has_preview) return;
+    clearTimeout(pt);
+    pt = setTimeout(async () => {
+      prevBox.textContent = "";
+      if (!S.files.length) return;
+      const r = await call("tool_preview", tid, S.files, S.opts);
+      if (r && r.rows) prevBox.appendChild(tableEl({title: "Aperçu", head: r.head, rows: r.rows}));
+      else if (r && r.error) prevBox.appendChild(el("p", {class: "small", style: "color:var(--bad)", text: r.error}));
+    }, 250);
+  }
+  async function start() {
+    if (!optional && !S.files.length) return toast(isFolder ? "Choisis d'abord un dossier." : "Ajoute d'abord des fichiers.", true);
+    runB.disabled = true;
+    const r = await call("tool_start", tid, S.files, S.opts);
+    runB.disabled = false;
+    if (!r) return;
+    if (!r.ok) return toast(r.text, true);
+    S.job = r.job; S.shown = null; result.textContent = "";
+    poll();
+  }
+  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Réglages"}), form, note, prevBox,
+    el("div", {class: "row"}, runB), jobBox, result);
+  if (!t.fields.length) right.firstChild.textContent = t.name;
+  const showFiles = () => { const on = !optional || S.opts.mode === "read"; leftCol.classList.toggle("hidden", !on); grid.classList.toggle("single", !on); };
+  const grid = el("div", {class: "grid2 toolgrid"}, leftCol, right);
+  root.appendChild(grid);
+  drawFiles(); drawFields(); inspect(); preview(); showFiles();
+  const oldDraw = drawFields;
+
+  async function showResult(jid) {
+    const r = await call("tool_job", jid);
+    if (!r) return;
+    result.textContent = "";
+    const card = el("div", {class: "result " + (r.state === "error" ? "bad" : "")});
+    if (r.state === "error") card.appendChild(el("p", {style: "margin:0;font-weight:600", text: r.error}));
+    else if (r.summary) card.appendChild(el("p", {style: "margin:0;font-weight:600", text: r.summary}));
+    for (const tb of r.tables) card.appendChild(tableEl(tb));
+    if (r.outputs.length) {
+      const outs = el("div", {class: "list"});
+      r.outputs.slice(0, 50).forEach((o, i) => {
+        const b = el("div", {class: "badge", style: "background:" + famColor(t.family)}); b.appendChild(icon(o.dir ? "folder" : "check", 16));
+        outs.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: o.name})),
+          o.dir ? null : btn("Ouvrir", {cls: "sm"}, () => call("tool_output", jid, i, "open")),
+          btn("", {cls: "sm iconbtn", icon: "folder", title: "Afficher dans le dossier"}, () => call("tool_output", jid, i, "folder"))));
+      });
+      card.appendChild(outs);
+    }
+    if (card.children.length) result.appendChild(card);
+  }
+  return {
+    update: (st) => {
+      showFiles();
+      const mine = st.tasks.filter((x) => x.tool === tid && !["done"].includes(x.state));
+      jobBox.textContent = "";
+      for (const x of mine) jobBox.appendChild(taskRow(x));
+      const cur = S.job && st.tasks.find((x) => x.job === S.job);
+      if (cur && ["done", "error"].includes(cur.state) && S.shown !== cur.state + cur.status) { S.shown = cur.state + cur.status; showResult(S.job); }
+    },
+    drop: async (paths) => {
+      const ok = await call("tool_filter", tid, paths);
+      if (ok && ok.length) { addFiles(ok); if (ok.length < paths.length) toast(`${paths.length - ok.length} fichier(s) ignoré(s) : pas pour cet outil.`); }
+      else toast(isFolder ? "Dépose un dossier." : `Cet outil prend : ${t.accept_label}.`, true);
+    },
+  };
+};
+
+function tableEl(tb) {
+  const box = el("div", {class: "tbl"});
+  if (tb.title) box.appendChild(el("div", {class: "tbl-t", text: tb.title}));
+  const table = el("table");
+  if (tb.head && tb.head.length) table.appendChild(el("thead", null, el("tr", null, tb.head.map((h) => el("th", {text: h})))));
+  table.appendChild(el("tbody", null, tb.rows.map((r) => el("tr", null, r.map((c) => el("td", {text: c, title: c.length > 40 ? c : null}))))));
+  box.appendChild(el("div", {class: "tbl-s"}, table));
+  return box;
+}
+
+/* ---------------------------------------------------------------- thème clair / sombre */
+const darkMQ = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+function applyTheme() {
+  const pref = (BOOT && BOOT.theme) || "auto";
+  const dark = pref === "dark" || (pref === "auto" && darkMQ && darkMQ.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  setAccent(PAGE_FAM[PAGE] || "download");
+}
+if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener("change", applyTheme);
+
 /* ---------------------------------------------------------------- mise à jour de Moby */
 function updateBanner(u) {
   let bar = document.getElementById("appUpdate");
@@ -965,6 +1200,22 @@ function updateBanner(u) {
   }
   if (u.state === "ready") bar.appendChild(btn("Redémarrer maintenant", {cls: "sm", icon: "retry"}, () => call("app_update_restart")));
   if (u.state !== "downloading") bar.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Plus tard"}, () => { SAVED.hideUpdate = true; bar.remove(); }));
+}
+
+/* ---------------------------------------------------------------- premier lancement : écran d'installation */
+function firstRun(st) {
+  let ov = document.getElementById("firstrun");
+  const missing = !st.env.ffmpeg || !st.env.ytdlp;
+  const show = missing && (st.updating || /Vérification|Installation|Téléchargement|Démarrage/.test(st.status || ""));
+  if (!show) { if (ov) { ov.classList.add("fade"); setTimeout(() => ov.remove(), 400); } return; }
+  if (!ov) {
+    const mark = el("div", {class: "fr-logo"}); mark.appendChild(logo(64, "#ffffff", "#6a45f5"));
+    ov = el("div", {id: "firstrun"}, el("div", {class: "fr-box"}, mark, el("h1", {text: "Bienvenue dans Moby"}),
+      el("p", {class: "fr-sub", text: "Installation des composants (FFmpeg, yt-dlp)… Ça ne se fait qu'une fois, ça prend environ une minute."}),
+      el("div", {class: "bar fr-bar"}, el("i")), el("p", {class: "fr-status", id: "frStatus"})));
+    document.body.appendChild(ov);
+  }
+  document.getElementById("frStatus").textContent = st.status || "";
 }
 
 /* ---------------------------------------------------------------- boucle */
@@ -994,6 +1245,7 @@ async function poll() {
     if (st.app_update.state === "ready" && SAVED.updState !== "ready") SAVED.hideUpdate = false;
     SAVED.updState = st.app_update.state;
     updateBanner(st.app_update);
+    firstRun(st);
   } catch (e) { console.error(e); }
   polling = false;
 }
@@ -1001,6 +1253,8 @@ async function poll() {
 async function start() {
   API = window.pywebview.api;
   BOOT = await API.boot();
+  for (const t of BOOT.tools) TOOL[t.id] = t;
+  applyTheme();
   const st = await API.state();
   ST = st; LAST_DROP = st.drop.seq;
   renderSide();

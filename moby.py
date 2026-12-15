@@ -24,6 +24,7 @@ import webbrowser
 import urllib.parse
 
 import outils as O
+import tools as TL
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
                     DownloadManager, Upscaler, Converter, EngineInstaller, Job, log_error, read_json,
                     write_json, human_size, human_duration, open_path, reveal_in_folder, find_comfyui,
@@ -57,17 +58,18 @@ CATALOG = [
         ("Historique", "tout ce que tu as téléchargé", "history")]},
     {"id": "convert", "name": "Convertir", "color": "#6a45f5", "tools": [
         ("Convertisseur", "vidéo, audio, image, PDF", "convert"),
-        ("Vectoriser", "PNG, JPG → SVG pour la découpe", None),
+        ("Vectoriser", "PNG, JPG → SVG pour la découpe", "tool:vectorize"),
         ("Documents", "Word, Excel, PowerPoint, PDF, EPUB", None),
-        ("Sous-titres", "SRT, VTT, ASS", None),
-        ("Polices", "TTF, OTF, WOFF, WOFF2", None),
-        ("3D", "STL, OBJ, 3MF, GLB, PLY", None)]},
+        ("Sous-titres", "SRT, VTT, ASS, décalage", "tool:sub_convert"),
+        ("Polices", "TTF, OTF, WOFF, WOFF2", "tool:fonts"),
+        ("3D", "STL, OBJ, 3MF, GLB, PLY", "tool:mesh_convert")]},
     {"id": "video", "name": "Vidéo", "color": "#6a45f5", "tools": [
         ("Upscaling IA", "Nomos, SeedVR2… jusqu'en 4K", "upscale"),
-        ("Couper et assembler", "sans perte de qualité", None),
-        ("Compresser", "à une taille précise (8 Mo, 25 Mo…)", None),
-        ("Sous-titres", "intégrer, styliser, incruster", None),
+        ("Couper et assembler", "sans perte de qualité", "tool:video_cut"),
+        ("Compresser", "à une taille précise (8 Mo, 25 Mo…)", "tool:video_compress"),
+        ("Sous-titres", "intégrer (VLC), styliser, incruster", "tool:video_subs"),
         ("Transcription", "sous-titres automatiques, éditeur", None),
+        ("Extraire des images", "miniatures, photos d'une vidéo", "tool:video_frames"),
         ("Recadrage vertical", "suit le visage, pour TikTok", None),
         ("Fluidifier en 60 i/s", "interpolation IA", None),
         ("Stabiliser", "vidéo tremblée", None),
@@ -76,41 +78,41 @@ CATALOG = [
         ("Séparer voix et musique", "karaoké, sample, remix", None),
         ("Débruiter", "vent, souffle, ventilateur", None),
         ("Transcrire", "texte et sous-titres", None),
-        ("Normaliser le volume", "standard YouTube et TikTok", None),
-        ("Couper les silences", "automatique", None),
-        ("BPM et tonalité", "détection", None),
-        ("Tags et pochette", "titre, artiste, image du MP3", None)]},
+        ("Normaliser le volume", "standard YouTube et TikTok", "tool:audio_normalize"),
+        ("Couper les silences", "voix off, podcast, mémo", "tool:audio_silence"),
+        ("BPM et tonalité", "tempo, tonalité, Camelot", "tool:audio_bpm"),
+        ("Tags et pochette", "titre, artiste, image du MP3", "tool:audio_tags")]},
     {"id": "image", "name": "Image", "color": "#3fc1d6", "tools": [
         ("Détourage", "fond transparent, couleur, flou, ombre", None),
         ("Gomme magique", "effacer un objet, une personne", None),
         ("Photo produit", "détourer, fond propre, formats", None),
         ("Agrandir", "upscale IA des photos", None),
         ("Restaurer les visages", "photos floues ou anciennes", None),
-        ("Compression", "même rendu, bien plus léger", None),
+        ("Compression", "même rendu, bien plus léger", "tool:image_compress"),
         ("Texte d'une image", "OCR : copier le texte", None),
-        ("Traitement par lots", "redimensionner, renommer, filigrane", None),
-        ("Métadonnées", "voir, supprimer le GPS", None)]},
+        ("Traitement par lots", "redimensionner, renommer, filigrane", "tool:image_batch"),
+        ("Métadonnées", "voir, supprimer le GPS", "tool:image_meta")]},
     {"id": "pdf", "name": "Documents et PDF", "color": "#f5a524", "tools": [
-        ("Fusionner et diviser", "réorganiser les pages", None),
-        ("Compresser un PDF", "pour l'envoyer par mail", None),
+        ("Fusionner et diviser", "assembler, séparer, tourner", "tool:pdf_pages"),
+        ("Compresser un PDF", "pour l'envoyer par mail", "tool:pdf_compress"),
         ("OCR", "rendre un scan cherchable", None),
-        ("Protéger", "mot de passe, déverrouiller", None),
+        ("Protéger", "mot de passe, déverrouiller", "tool:pdf_protect"),
         ("PDF vers Word", "modifiable", None),
         ("Bureautique vers PDF", "Word, Excel, PowerPoint", None)]},
     {"id": "files", "name": "Fichiers", "color": "#2eb87e", "tools": [
-        ("Archives", "créer, modifier, mot de passe", None),
-        ("Polices", "aperçu, installer, alléger", None),
-        ("Doublons", "photos et vidéos en double", None),
+        ("Archives", "ZIP, 7z, créer, extraire, mot de passe", "tool:archive"),
+        ("Polices", "aperçu, installer, alléger", "tool:fonts"),
+        ("Doublons", "fichiers et photos en double", "tool:duplicates"),
         ("Rangement auto", "trier un dossier selon des règles", None),
-        ("Renommer en lot", "numéros, dates, modèles", None),
-        ("Vérifier un fichier", "empreinte SHA-256", None)]},
+        ("Renommer en lot", "numéros, dates, modèles", "tool:rename"),
+        ("Vérifier un fichier", "empreinte SHA-256", "tool:hash")]},
     {"id": "3d", "name": "3D", "color": "#8b7cff", "tools": [
-        ("Convertir", "STL, OBJ, 3MF, GLB", None),
-        ("Réparer", "trous, faces inversées", None),
-        ("Simplifier", "moins de polygones", None),
-        ("Mesures", "volume, poids de filament, temps", None)]},
+        ("Convertir", "STL, OBJ, 3MF, GLB", "tool:mesh_convert"),
+        ("Réparer", "trous, faces inversées", "tool:mesh_repair"),
+        ("Simplifier", "moins de polygones", "tool:mesh_simplify"),
+        ("Mesures", "volume, poids, filament", "tool:mesh_measure")]},
     {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
-        ("QR codes", "créer et lire", None),
+        ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
         ("Capture d'écran", "annotations, flou automatique", None),
         ("Pipette", "une couleur n'importe où à l'écran", None),
         ("Recettes", "enchaîner plusieurs outils", None),
@@ -420,6 +422,9 @@ class ResMon:
             roots["up"] = [up.proc, up.enc, getattr(up.comfy, "proc", None) if up.comfy else None]
         if core.installer.running:
             roots["inst"] = [core.installer.proc]
+        for j in list(core.tools.jobs):
+            if j.state == "running":
+                roots["tool:" + j.id] = [j.proc]
         if not roots:
             self.data, self.io = {}, {}
             return
@@ -492,6 +497,7 @@ class Core:
         self.eta = Eta()
         self.app_update = AppUpdater(self)
         self.res = ResMon()
+        self.tools = TL.ToolRunner()
         self.allowed = set()            # fichiers que la page a le droit de faire ouvrir
         self.conv_kept = False          # liste de conversion mise de côté (reprise possible)
         self._restore()
@@ -579,6 +585,8 @@ class Core:
                 self.eta.feed("conv", self._conv_progress(), self.conv.running and not self.conv.paused)
                 self.eta.feed("up", self.up.progress, self.up.running and not self.up.paused)
                 self.eta.feed("inst", self.installer.progress, bool(self.installer.running))
+                for j in list(self.tools.jobs):
+                    self.eta.feed("tool:" + j.id, j.progress, j.state == "running")
                 tick = getattr(self, "_tick", 0) + 1
                 self._tick = tick
                 if tick % 2 == 0:
@@ -607,6 +615,17 @@ class Core:
                 it.status = "Mis de côté"
             self.conv.opts = conv.get("opts") or {}
             self.conv_kept = True
+        for d in data.get("tools", []):
+            try:
+                if d.get("tid") in TL.TOOLS:
+                    j = TL.ToolJob.from_dict(d)
+                    j.files = [f for f in j.files if os.path.exists(f)]
+                    if j.files or TL.TOOLS[j.tid]["kind"] == "optional":
+                        self.tools.add(j)
+                        for f in j.files:
+                            _allow_core(self, f)
+            except Exception as e:
+                log_error(f"reprise outil: {e}")
 
     def save_tasks(self):
         dls = [j.to_dict() for j in self.dl.jobs if j.state in ("queued", "running", "paused")]
@@ -615,7 +634,7 @@ class Core:
         if pending and (self.conv.running or self.conv_kept):
             conv = {"paths": pending, "opts": self.conv.opts}
         try:
-            write_json(TASKS_PATH, {"downloads": dls, "convert": conv})
+            write_json(TASKS_PATH, {"downloads": dls, "convert": conv, "tools": self.tools.saved()})
         except Exception as e:
             log_error(f"taches: {e}")
 
@@ -628,6 +647,7 @@ class Core:
         if self.conv.running:
             self.conv_kept = True
             self.conv.stop(keep=True)
+        self.tools.shutdown()
         if self.up.running and self.up.kind == "full":
             self.up.stop(keep=True)
         elif self.up.running:
@@ -725,6 +745,22 @@ class Core:
                           "progress": round(min(95, pct), 1), "state": "stopped",
                           "status": "Mis de côté — reprend là où il s'était arrêté", "eta": "", "speed": "",
                           "actions": ["resume", "cancel"], "error": ""})
+        acts_for = {"queued": ["stop", "cancel"], "running": ["pause", "stop", "cancel"], "paused": ["resume", "stop", "cancel"],
+                    "stopped": ["resume", "cancel"], "error": ["retry", "clear"], "done": ["open", "folder", "clear"],
+                    "cancelled": ["retry", "clear"]}
+        for j in list(self.tools.jobs):
+            t = TL.TOOLS[j.tid]
+            for o in j.outputs:
+                _allow_core(self, o)
+            acts = list(acts_for.get(j.state, []))
+            if j.state == "done" and not j.outputs:
+                acts = ["see", "clear"]
+            n = len(j.files)
+            sub = os.path.basename(j.files[0]) + (f" + {n - 1}" if n > 1 else "") if n else ""
+            items.append({"id": "tool:" + j.id, "family": t["family"], "title": t["name"] + (" · " + sub if sub else ""),
+                          "sub": "", "progress": round(j.progress, 1), "state": j.state, "status": j.status,
+                          "eta": fmt_left(self.eta.get("tool:" + j.id)) if j.state == "running" else "", "speed": "",
+                          "actions": acts, "error": j.error, "tool": j.tid, "job": j.id})
         inst = self.installer
         if inst.running:
             items.append({"id": "inst", "family": "library", "title": "Installation · " +
@@ -740,6 +776,11 @@ class Core:
 
 CORE = None
 WINDOW = None
+
+
+def _allow_core(core, path):
+    if path:
+        core.allowed.add(os.path.normcase(os.path.abspath(path)))
 
 
 # --------------------------------------------------------------------------
@@ -789,6 +830,8 @@ def boot():
                     "reco": bool(m.get("reco")), "desc": m["desc"], "engine": "seedvr2" if is_comfy(m) else "esrgan",
                     "size": human_size(model_size(m))} for m in UPSCALE_MODELS],
         "settings": settings_get(),
+        "tools": TL.public_specs(),
+        "theme": CORE.cfg.get("theme", "auto"),
     }
 
 
@@ -895,6 +938,20 @@ def task_action(task_id, action):
             CORE.up.start(k["path"], k["opts"], resume_dir=k["dir"])
         elif action == "cancel":
             O.shutil.rmtree(k["dir"], ignore_errors=True)
+        return True
+    if task_id.startswith("tool:"):
+        j = CORE.tools.get(task_id[5:])
+        if not j:
+            return False
+        if action in ("open", "folder"):
+            out = next((o for o in j.outputs if os.path.exists(o)), "")
+            if out:
+                (open_path if action == "open" else reveal_in_folder)(out)
+        elif action == "see":
+            return True
+        else:
+            CORE.tools.action(j, action)
+        CORE.save_tasks()
         return True
     if task_id == "inst" and action == "cancel":
         CORE.installer.stop()
@@ -1595,6 +1652,146 @@ def open_dependencies():
     return True
 
 
+# ---- outils (sans IA)
+def _tool(tid):
+    t = TL.TOOLS.get(_txt(tid, 60))
+    if not t:
+        raise ValueError("outil inconnu")
+    return t
+
+
+def _paths_ok(t, paths, need_accept=True):
+    out = []
+    for p in list(paths or [])[:5000]:
+        p = os.path.normpath(_txt(p, 2000))
+        if not _is_allowed(p) or not os.path.exists(p):
+            continue
+        if t["kind"] == "folder":
+            if os.path.isdir(p):
+                out.append(p)
+        elif os.path.isdir(p):
+            if t["id"] == "archive":
+                out.append(p)
+        elif not need_accept or TL.accepts(t, p):
+            out.append(p)
+    return out
+
+
+def tool_pick(tid):
+    t = _tool(tid)
+    if t["kind"] == "folder":
+        d = _dialog_folder()
+        if d:
+            _allow(d)
+        return [d] if d else []
+    exts = [e for a in t["accept"] for e in TL.EXT.get(a, ())]
+    types = ((f"{', '.join(TL.FAMILY_LABEL[a] for a in t['accept'])} ({_pattern(exts)})",) if exts else ()) + ("Tous les fichiers (*.*)",)
+    return _paths_ok(t, _dialog_open(t["multi"], types))
+
+
+def tool_pick_field(tid, key):
+    t = _tool(tid)
+    f = next((x for x in t["fields"] if x["key"] == key and x["type"] in ("file", "dir")), None)
+    if not f:
+        return ""
+    if f["type"] == "dir":
+        d = _dialog_folder()
+        if d:
+            _allow(d)
+        return d
+    exts = [e for a in f.get("accept", ["any"]) for e in TL.EXT.get(a, ())]
+    got = _dialog_open(False, ((f"{_pattern(exts)}",) if exts else ()) + ("Tous les fichiers (*.*)",))
+    return got[0] if got else ""
+
+
+def tool_filter(tid, paths):
+    """Fichiers déposés : garde ceux que l'outil sait traiter."""
+    t = _tool(tid)
+    return _paths_ok(t, paths)
+
+
+def _tool_opts(t, opts):
+    o = TL.clean_opts(t, opts)
+    for f in t["fields"]:
+        if f["type"] in ("file", "dir") and o.get(f["key"]):
+            p = os.path.normpath(o[f["key"]])
+            o[f["key"]] = p if _is_allowed(p) and os.path.exists(p) else ""
+    return o
+
+
+def tool_inspect(tid, path):
+    t = _tool(tid)
+    p = _paths_ok(t, [path])
+    if not p or not t["inspect"]:
+        return None
+    try:
+        return t["inspect"](p[0])
+    except Exception as e:
+        return {"info": f"Lecture impossible : {e}"}
+
+
+def tool_preview(tid, paths, opts):
+    t = _tool(tid)
+    if not t["preview"]:
+        return None
+    try:
+        return t["preview"](_paths_ok(t, paths), _tool_opts(t, opts))
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def tool_start(tid, paths, opts):
+    t = _tool(tid)
+    files = _paths_ok(t, paths)
+    o = _tool_opts(t, opts)
+    if t["kind"] != "optional" or o.get("mode") == "read":
+        if len(files) < t["min_files"]:
+            return {"ok": False, "text": "Choisis d'abord un dossier." if t["kind"] == "folder" else "Ajoute d'abord des fichiers."}
+    if not t["multi"]:
+        files = files[:1]
+    j = CORE.tools.add(TL.ToolJob(t["id"], files, o))
+    CORE.save_tasks()
+    return {"ok": True, "job": j.id}
+
+
+def tool_job(jid):
+    j = CORE.tools.get(_txt(jid, 40))
+    if not j:
+        return None
+    for o in j.outputs:
+        _allow(o)
+    return {"id": j.id, "state": j.state, "status": j.status, "error": j.error, "progress": round(j.progress, 1),
+            "summary": j.report.get("summary", ""), "tables": j.report.get("tables", []),
+            "outputs": [{"name": os.path.basename(o.rstrip("\\/")), "dir": os.path.isdir(o)} for o in j.outputs]}
+
+
+def tool_output(jid, index, action):
+    j = CORE.tools.get(_txt(jid, 40))
+    try:
+        o = j.outputs[int(index)]
+    except Exception:
+        return False
+    if os.path.exists(o):
+        (open_path if action == "open" else reveal_in_folder)(o)
+        return True
+    return False
+
+
+def tasks_clear():
+    CORE.dl.clear_finished()
+    CORE.tools.clear_finished()
+    if not CORE.conv.running and not CORE.conv_kept:
+        CORE.conv.summary = ""
+    CORE.save_tasks()
+    return True
+
+
+def set_theme(theme):
+    CORE.cfg["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
+    CORE.cfg.save()
+    return CORE.cfg["theme"]
+
+
 API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
@@ -1602,7 +1799,8 @@ API = [boot, state, task_action, download_add, download_analyze, download_clear,
        upscale_preview, upscale_start, upscale_result, preview_meta, preview_view, fx_text, library_state,
        library_install, library_download, library_delete, library_remove_engine, library_engine_size,
        settings_get, settings_set, settings_choose_dir, updates_check, updates_rollback, updates_log,
-       open_dependencies, app_update_check, app_update_install, app_update_restart]
+       open_dependencies, app_update_check, app_update_install, app_update_restart, tool_pick, tool_pick_field,
+       tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme]
 
 
 # --------------------------------------------------------------------------
@@ -1702,6 +1900,20 @@ def selftest():
         res["api"] = len(API)
         import webview  # noqa: F401
         res["pywebview"] = True
+        mods = {}
+        for m in ("numpy", "pypdf", "cryptography", "pyzipper", "py7zr", "fontTools.ttLib", "fontTools.subset", "brotli",
+                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "zxingcpp", "mutagen", "psutil"):
+            try:
+                __import__(m)
+                mods[m] = True
+            except Exception as e:
+                mods[m] = str(e)[:80]
+        res["modules"] = mods
+        import trimesh
+        trimesh.creation.box().export(file_type="3mf")
+        res["outils"] = len(TL.TOOLS)
+        if any(v is not True for v in mods.values()):
+            raise RuntimeError("module manquant")
         res["ok"] = "/*SCRIPT*/" not in html and "/*STYLE*/" not in html
     except Exception as e:
         res.update(ok=False, erreur=str(e))
