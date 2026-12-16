@@ -349,16 +349,13 @@ class AppUpdater:
             return False
         pid = os.getpid()
         if IS_WIN:
-            script = os.path.join(os.path.dirname(self.file), "maj.cmd")
-            target = installed_exe() or sys.executable
-            with open(script, "w", encoding="utf-8") as f:
-                f.write("@echo off\r\nchcp 65001 >nul\r\n"
-                        f":attente\r\ntasklist /FI \"PID eq {pid}\" | find \"{pid}\" >nul && (timeout /t 1 /nobreak >nul & goto attente)\r\n"
-                        f"\"{self.file}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS\r\n"
-                        f"for /f \"tokens=2,*\" %%a in ('reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{APP_GUID}_is1\" /v InstallLocation 2^>nul ^| find \"InstallLocation\"') do set \"MOBY=%%b\"\r\n"
-                        f"for /f \"tokens=2,*\" %%a in ('reg query \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{APP_GUID}_is1\" /v InstallLocation 2^>nul ^| find \"InstallLocation\"') do set \"MOBY=%%b\"\r\n"
-                        f"if defined MOBY (start \"\" \"%MOBY%Moby.exe\") else (start \"\" \"{target}\")\r\n")
-            subprocess.Popen(["cmd", "/c", script], creationflags=O.NO_WINDOW | 0x00000008, close_fds=True)
+            # PowerShell caché : attend la fermeture de Moby, lance l'installateur en silencieux ; l'installateur rouvre Moby.
+            # (pas de fichier .cmd : ses fenêtres de console s'affichaient et la boucle d'attente se bloquait)
+            setup = self.file.replace("'", "''")
+            ps = (f"$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id {pid} -Timeout 60; Start-Sleep -Milliseconds 500; "
+                  f"Start-Process -FilePath '{setup}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS'")
+            subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
+                              "-Command", ps], creationflags=O.NO_WINDOW | 0x00000200, close_fds=True)
         else:
             app = os.path.abspath(os.path.join(os.path.dirname(sys.executable), "..", ".."))
             if not app.endswith(".app"):

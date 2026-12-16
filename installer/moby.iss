@@ -53,3 +53,5 @@ Name: "{autodesktop}\Moby"; Filename: "{app}\Moby.exe"; Comment: "Ta boîte à o
 
 [Run]
 Filename: "{app}\Moby.exe"; Description: "Ouvrir Moby"; Flags: nowait postinstall skipifsilent
+; mise à jour automatique (installation silencieuse) : Moby se rouvre tout seul
+Filename: "{app}\Moby.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
