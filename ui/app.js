@@ -120,6 +120,15 @@ function toast(text, bad) {
   document.getElementById("toasts").appendChild(t);
   setTimeout(() => t.remove(), 4200);
 }
+let BUSY_T = null;
+function busy(text) {
+  let b = document.getElementById("busy");
+  if (!b) { b = el("div", {id: "busy", role: "status"}); document.body.appendChild(b); }
+  b.textContent = ""; b.append(el("span", {class: "spin", "aria-hidden": "true"}), el("span", {text}));
+  b.classList.add("on");
+  clearTimeout(BUSY_T); BUSY_T = setTimeout(busyDone, 20000);
+}
+function busyDone() { clearTimeout(BUSY_T); const b = document.getElementById("busy"); if (b) b.classList.remove("on"); }
 async function call(name, ...args) {
   try { return await API[name](...args); }
   catch (e) { console.error(name, e); toast("Petit souci : " + (e && e.message ? e.message : name), true); return null; }
@@ -1050,7 +1059,13 @@ PAGES.tool = (root, tid) => {
   const drop = el("div", {class: "drop", tabindex: "0"}, bigI, el("div", null,
     el("h2", {text: isFolder ? "Choisis un dossier" : (t.multi ? "Glisse tes fichiers ici" : "Glisse ton fichier ici")}),
     el("p", {class: "muted", style: "margin:4px 0 0", text: isFolder ? "ou dépose-le sur la fenêtre." : `ou clique pour choisir · ${t.accept_label}`})));
-  drop.addEventListener("click", async () => { const p = await call("tool_pick", tid); if (p && p.length) addFiles(p); });
+  drop.addEventListener("click", async () => {
+    if (drop.dataset.open) return;
+    drop.dataset.open = "1"; drop.classList.add("wait");
+    try { const p = await call("tool_pick", tid); if (p && p.length) addFiles(p); }
+    finally { delete drop.dataset.open; drop.classList.remove("wait"); }
+  });
+  drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); drop.click(); } });
   const clearB = btn("Vider", {cls: "sm", icon: "trash"}, () => { S.files = []; drawFiles(); });
   const filesCard = el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"},
     el("h2", {text: isFolder ? "Dossier" : "Fichiers"}), countTxt, el("div", {class: "spacer"}), clearB), list);
@@ -1087,7 +1102,9 @@ PAGES.tool = (root, tid) => {
     info.textContent = "";
     if (!t.has_inspect || !S.files.length) return;
     const p = S.files[Math.min(S.sel, S.files.length - 1)];
+    info.appendChild(el("div", {class: "card row muted", style: "gap:10px"}, el("span", {class: "spin", "aria-hidden": "true"}), el("span", {text: "Analyse du fichier…"})));
     const r = await call("tool_inspect", tid, p);
+    info.textContent = "";
     if (!r) return;
     if (r.values) { for (const [k, v] of Object.entries(r.values)) S.opts[k] = v; drawFields(); }
     const card = el("div", {class: "card col", style: "gap:10px"});
@@ -1915,7 +1932,7 @@ async function poll() {
       LAST_DROP = st.drop.seq;
       if (!first && st.drop.paths.length) {
         if (!(VIEW && VIEW.drop)) go("convert");
-        if (VIEW && VIEW.drop) VIEW.drop(st.drop.paths);
+        if (VIEW && VIEW.drop) Promise.resolve(VIEW.drop(st.drop.paths)).finally(busyDone); else busyDone();
       }
     }
     if (VIEW && VIEW.update) VIEW.update(st);
@@ -1937,8 +1954,19 @@ async function start() {
   renderSide();
   go("home");
   setInterval(poll, 700);
+  // glisser-déposer : on montre tout de suite que les fichiers sont pris (le chemin arrive par le moteur juste après)
+  let depth = 0;
+  const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+  document.addEventListener("dragenter", (e) => { if (!hasFiles(e)) return; depth++; document.body.classList.add("dragging"); });
+  document.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) document.body.classList.remove("dragging"); });
   document.addEventListener("dragover", (e) => e.preventDefault());
-  document.addEventListener("drop", (e) => e.preventDefault());
+  document.addEventListener("drop", (e) => {
+    e.preventDefault(); depth = 0; document.body.classList.remove("dragging");
+    if (!hasFiles(e)) return;
+    const n = e.dataTransfer.files ? e.dataTransfer.files.length : 0;
+    busy(n > 1 ? `Ajout de ${n} fichiers…` : "Ajout du fichier…");
+    for (const ms of [120, 350, 800, 1500]) setTimeout(poll, ms);
+  });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.getElementById("overlay").hidden) { document.getElementById("overlay").hidden = true; document.getElementById("overlay").textContent = ""; } });
 }
 if (window.pywebview && window.pywebview.api && window.pywebview.api.boot) start();

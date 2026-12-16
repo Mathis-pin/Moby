@@ -1257,13 +1257,29 @@ def history_clear():
 
 
 # ---- boîtes de dialogue natives
+def _filter(t):
+    """pywebview n'accepte que « Nom (motif) », avec un nom fait de lettres, chiffres et espaces."""
+    m = re.match(r"^\s*(.*?)\s*\((.*)\)\s*$", t)
+    desc, pat = (m.group(1), m.group(2)) if m else ("", t)
+    parts = [x.strip() for x in desc.split(",") if x.strip()]
+    desc = " ".join(parts[:-1]) + " et " + parts[-1] if len(parts) > 1 else desc
+    desc = " ".join(re.sub(r"[^\w ]+", " ", desc).split()) or "Fichiers"
+    pat = ";".join(p for p in (x.strip() for x in pat.split(";")) if re.fullmatch(r"\*(\.\w+)+|\*\.\*", p)) or "*.*"
+    return f"{desc} ({pat})"
+
+
 def _dialog_open(multiple, types):
     import webview
+    types = tuple(_filter(t) for t in types)
     try:
         res = WINDOW.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=multiple, file_types=types)
     except Exception as e:
         log_error(f"dialogue: {e}")
-        res = None
+        try:                                       # la boîte s'ouvre quand même, sans filtre
+            res = WINDOW.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=multiple)
+        except Exception as e2:
+            log_error(f"dialogue sans filtre: {e2}")
+            res = None
     paths = [os.path.normpath(p) for p in (res or []) if p]
     for p in paths:
         _allow(p)

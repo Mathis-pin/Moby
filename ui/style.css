@@ -370,3 +370,13 @@ input[type=range]{accent-color:var(--accent)}
 @keyframes recpulse{50%{opacity:.55}}
 .rectime{font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
 html[data-theme=dark] .recbtn.on{background:#3d1624}
+
+/* chargement : fichiers en cours d'ajout, glisser-déposer */
+.spin{width:16px;height:16px;border:2.5px solid currentColor;border-right-color:transparent;border-radius:50%;display:inline-block;flex:none;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#busy{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);opacity:0;pointer-events:none;display:flex;align-items:center;gap:10px;background:var(--side);color:#fff;padding:12px 18px;border-radius:999px;font-weight:600;box-shadow:0 10px 30px rgba(20,17,58,.35);transition:opacity .15s,transform .15s;z-index:70}
+#busy.on{opacity:1;transform:translate(-50%,0)}
+body.dragging .drop{background:var(--accent-soft);border-style:solid;border-color:var(--accent)}
+body.dragging #page::after{content:"Dépose pour ajouter";position:fixed;inset:0;left:var(--sidew,248px);display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:700;color:var(--accent);background:color-mix(in srgb,var(--bg) 70%,transparent);border:3px dashed var(--accent);border-radius:24px;margin:14px;pointer-events:none;z-index:65}
+.drop.wait{opacity:.7;cursor:progress}
+@media (prefers-reduced-motion: reduce){.spin{animation-duration:2.4s}#busy{transition:none}}
