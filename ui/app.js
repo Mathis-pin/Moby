@@ -69,11 +69,13 @@ function icon(name, size, stroke) {
   s.appendChild(svgEl("path", {d: ICONS[name] || ICONS.plus}));
   return s;
 }
-function logo(size, fg, bg) {
-  const s = svgEl("svg", {viewBox: "0 0 200 200", width: size, height: size, "aria-hidden": "true"});
-  s.appendChild(svgEl("circle", {cx: 100, cy: 100, r: 76, fill: fg}));
-  if (LOGO.tail) s.appendChild(svgEl("path", {d: LOGO.tail, fill: bg}));
-  if (LOGO.water) s.appendChild(svgEl("path", {d: LOGO.water, fill: bg}));
+function logo(size, fg) {
+  // le « m » de Moby en forme de cachalot, dessiné sur la tuile violette de son conteneur
+  const s = svgEl("svg", {viewBox: "0 0 100 100", width: size, height: size, "aria-hidden": "true"});
+  const g = svgEl("g", {transform: LOGO.transform || "", fill: "none", stroke: fg, "stroke-width": LOGO.width || 14,
+    "stroke-linecap": "round", "stroke-linejoin": "round"});
+  for (const d of LOGO.paths || []) g.appendChild(svgEl("path", {d}));
+  s.appendChild(g);
   return s;
 }
 function btn(label, opts, onclick) {
@@ -163,7 +165,7 @@ const NAV = [
 function renderSide() {
   const side = document.getElementById("side");
   side.textContent = "";
-  const mark = el("div", {class: "mark"}); mark.appendChild(logo(32, "#ffffff", "#6a45f5"));
+  const mark = el("div", {class: "mark"}); mark.appendChild(logo(42, "#ffffff"));
   side.appendChild(el("div", {class: "brand"}, mark, el("div", null, el("b", {text: BOOT.app}), el("span", {text: "Ta boîte à outils"}))));
   for (const [id, label, ic] of NAV) {
     if (id === "-") { side.appendChild(el("div", {class: "side-label", text: label})); continue; }
@@ -1755,7 +1757,7 @@ function firstRun(st) {
   const show = missing && (st.updating || /Vérification|Installation|Téléchargement|Démarrage/.test(st.status || ""));
   if (!show) { if (ov) { ov.classList.add("fade"); setTimeout(() => ov.remove(), 400); } return; }
   if (!ov) {
-    const mark = el("div", {class: "fr-logo"}); mark.appendChild(logo(64, "#ffffff", "#6a45f5"));
+    const mark = el("div", {class: "fr-logo"}); mark.appendChild(logo(96, "#ffffff"));
     ov = el("div", {id: "firstrun"}, el("div", {class: "fr-box"}, mark, el("h1", {text: "Bienvenue dans Moby"}),
       el("p", {class: "fr-sub", text: "Installation des composants (FFmpeg, yt-dlp)… Ça ne se fait qu'une fois, ça prend environ une minute."}),
       el("div", {class: "bar fr-bar"}, el("i")), el("p", {class: "fr-status", id: "frStatus"})));
