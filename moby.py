@@ -27,6 +27,8 @@ import outils as O
 import tools as TL
 import ia as IA
 import petits as PT
+
+TL.load_recipes()
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
                     DownloadManager, Upscaler, Converter, EngineInstaller, Job, log_error, read_json,
                     write_json, human_size, human_duration, open_path, reveal_in_folder, find_comfyui,
@@ -61,7 +63,7 @@ CATALOG = [
     {"id": "convert", "name": "Convertir", "color": "#6a45f5", "tools": [
         ("Convertisseur", "vidéo, audio, image, PDF", "convert"),
         ("Vectoriser", "PNG, JPG → SVG pour la découpe", "tool:vectorize"),
-        ("Documents", "Word, Excel, PowerPoint, PDF, EPUB", None),
+        ("Documents", "Word, Excel, PowerPoint, PDF, EPUB", "tool:doc_convert"),
         ("Sous-titres", "SRT, VTT, ASS, décalage", "tool:sub_convert"),
         ("Polices", "TTF, OTF, WOFF, WOFF2", "tool:fonts"),
         ("3D", "STL, OBJ, 3MF, GLB, PLY", "tool:mesh_convert")]},
@@ -72,6 +74,7 @@ CATALOG = [
         ("Sous-titres", "intégrer (VLC), styliser, incruster", "tool:video_subs"),
         ("Transcription", "sous-titres automatiques très précis", "tool:transcribe"),
         ("Éditeur de sous-titres", "texte et temps, vidéo à côté", "tool:sub_editor"),
+        ("Traduire des sous-titres", "dans 18 langues, hors ligne", "tool:sub_translate"),
         ("Extraire des images", "miniatures, photos d'une vidéo", "tool:video_frames"),
         ("Recadrage vertical", "suit le visage, pour TikTok", "tool:vertical"),
         ("Fluidifier en 60 i/s", "interpolation IA (RIFE)", "tool:interpolate"),
@@ -90,7 +93,7 @@ CATALOG = [
         ("Gomme magique", "effacer un objet, une personne", "tool:erase"),
         ("Photo produit", "détourer, fond propre, formats", "tool:product_photo"),
         ("Agrandir", "upscale IA des photos", "tool:upscale_image"),
-        ("Restaurer les visages", "photos floues ou anciennes", None),
+        ("Restaurer les visages", "photos floues ou anciennes", "tool:face_restore"),
         ("Compression", "même rendu, bien plus léger", "tool:image_compress"),
         ("Texte d'une image", "OCR : copier le texte", "tool:ocr"),
         ("Traitement par lots", "redimensionner, renommer, filigrane", "tool:image_batch"),
@@ -100,8 +103,8 @@ CATALOG = [
         ("Compresser un PDF", "pour l'envoyer par mail", "tool:pdf_compress"),
         ("Lire un scan", "texte d'un PDF scanné (OCR)", "tool:ocr"),
         ("Protéger", "mot de passe, déverrouiller", "tool:pdf_protect"),
-        ("PDF vers Word", "modifiable", None),
-        ("Bureautique vers PDF", "Word, Excel, PowerPoint", None)]},
+        ("PDF vers Word", "modifiable", "tool:pdf_word"),
+        ("Bureautique vers PDF", "Word, Excel, PowerPoint", "tool:office_pdf")]},
     {"id": "files", "name": "Fichiers", "color": "#2eb87e", "tools": [
         ("Archives", "ZIP, 7z, créer, extraire, mot de passe", "tool:archive"),
         ("Polices", "aperçu, installer, alléger", "tool:fonts"),
@@ -118,7 +121,7 @@ CATALOG = [
         ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
         ("Capture d'écran", "annotations, flou automatique", "capture"),
         ("Pipette", "une couleur n'importe où à l'écran", "picker"),
-        ("Recettes", "enchaîner plusieurs outils", None),
+        ("Recettes", "enchaîner plusieurs outils", "recipes"),
         ("Dossier surveillé", "traite tout ce qui y arrive", "watch"),
         ("Éteindre à la fin", "veille ou arrêt quand tout est fini", "tasks")]},
 ]
@@ -2243,6 +2246,29 @@ def compare_view(jid, index=0):
         return None
 
 
+
+# --------------------------------------------------------------------------
+# Recettes (outils enchaînés)
+# --------------------------------------------------------------------------
+def recipe_list():
+    return {"recipes": [{"id": k, "name": r["name"], "keep": r.get("keep", False),
+                         "steps": [{"tid": s["tid"], "opts": s["opts"]} for s in r["steps"] if s["tid"] in TL.TOOLS]}
+                        for k, r in TL.RECIPES.items()],
+            "tools": TL.recipe_tools()}
+
+
+def recipe_save(rec):
+    r = TL.save_recipe(rec)
+    if r.get("ok"):
+        r["specs"] = TL.public_specs()
+    return r
+
+
+def recipe_delete(rid):
+    TL.delete_recipe(_txt(rid, 20))
+    return {"specs": TL.public_specs()}
+
+
 API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
@@ -2254,7 +2280,8 @@ API = [boot, state, task_action, download_add, download_analyze, download_clear,
        tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme,
        ia_state, ia_install, ia_remove, tool_needs, image_view, erase_start, tool_output_path, editor_open, editor_save,
        reveal, screen_capture, capture_load, capture_sensitive, color_at, capture_save, rec_mics, rec_start, rec_stop,
-       watch_list, watch_add, watch_remove, after_set, compare_view]
+       watch_list, watch_add, watch_remove, after_set, compare_view,
+       recipe_list, recipe_save, recipe_delete]
 
 
 # --------------------------------------------------------------------------
@@ -2418,7 +2445,7 @@ def selftest():
         res["pywebview"] = True
         mods = {}
         for m in ("numpy", "pypdf", "cryptography", "pyzipper", "py7zr", "fontTools.ttLib", "fontTools.subset", "brotli",
-                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "onnxruntime", "cv2", "zxingcpp", "mutagen", "psutil"):
+                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "onnxruntime", "cv2", "zxingcpp", "mutagen", "psutil", "ctranslate2", "sentencepiece"):
             try:
                 __import__(m)
                 mods[m] = True

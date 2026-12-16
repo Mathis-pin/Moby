@@ -30,7 +30,7 @@ jobs:
           --name "Moby" --icon "${{ github.workspace }}\moby.ico"
           --add-data "${{ github.workspace }}\moby.ico;."
           --add-data "${{ github.workspace }}\ui;ui"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all winrt
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all winrt --collect-all ctranslate2
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'exe compilé
         shell: pwsh
@@ -44,7 +44,7 @@ jobs:
           --name "Moby" --icon "${{ github.workspace }}\moby.ico"
           --add-data "${{ github.workspace }}\moby.ico;."
           --add-data "${{ github.workspace }}\ui;ui"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all winrt
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all winrt --collect-all ctranslate2
           --distpath dist_dir --workpath build_dir --specpath build_dir moby.py
       - name: Installateur (Inno Setup)
         shell: pwsh
@@ -133,17 +133,29 @@ jobs:
           --name "Moby" --icon "$GITHUB_WORKSPACE/moby.png"
           --add-data "$GITHUB_WORKSPACE/moby.png:."
           --add-data "$GITHUB_WORKSPACE/ui:ui"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --collect-all ctranslate2
           --osx-bundle-identifier fr.volyma.moby
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'appli compilée
         run: dist/Moby.app/Contents/MacOS/Moby --selftest
+      - name: Moteur de transcription pour Mac (whisper.cpp, Metal)
+        run: |
+          git clone --depth 1 --branch b5454 https://github.com/ggml-org/whisper.cpp wcpp
+          cmake -S wcpp -B wbuild -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON \
+            -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          cmake --build wbuild -j 4 --target whisper-cli
+          mkdir -p whisper-mac && cp wbuild/bin/whisper-cli whisper-mac/
+          ./whisper-mac/whisper-cli --help 2>&1 | head -n 3 || true
+          otool -L whisper-mac/whisper-cli
+          cd whisper-mac && zip -9 ../whisper-mac.zip whisper-cli
       - name: Archive zip
         run: ditto -c -k --sequesterRsrc --keepParent dist/Moby.app Moby-mac.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Moby-mac
-          path: Moby-mac.zip
+          path: |
+            Moby-mac.zip
+            whisper-mac.zip
 
   publication:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -156,12 +168,13 @@ jobs:
           pattern: Moby-[wm]*
           merge-multiple: true
       - name: Empreintes SHA-256 (vérifiées par Moby avant chaque mise à jour)
-        run: cd a && sha256sum Moby-Setup.exe Moby-windows.exe Moby-mac.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+        run: cd a && sha256sum Moby-Setup.exe Moby-windows.exe Moby-mac.zip whisper-mac.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             a/Moby-Setup.exe
             a/Moby-windows.exe
             a/Moby-mac.zip
+            a/whisper-mac.zip
             a/SHA256SUMS.txt
           generate_release_notes: true

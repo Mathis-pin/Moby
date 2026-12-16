@@ -186,7 +186,7 @@ function go(page, sub) {
   else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils"};
+  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils"};
   const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PFAM[page] || PAGE_FAM[page];
   setAccent(fam || "download");
   const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || PFAM[page]) ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
@@ -1037,7 +1037,7 @@ PAGES.tool = (root, tid) => {
   const S = SAVED["tool_" + tid] || (SAVED["tool_" + tid] = {files: [], opts: {}, job: null, sel: 0});
   for (const f of t.fields) if (!(f.key in S.opts)) S.opts[f.key] = f.default;
   const dot = el("div", {class: "ticon", style: "background:" + famColor(t.family)}); dot.appendChild(icon(famIcon(t.family), 22));
-  const back = btn(famName(t.family), {cls: "sm ghost", icon: "back"}, () => go("fam:" + t.family));
+  const back = btn(t.recipe ? "Recettes" : famName(t.family), {cls: "sm ghost", icon: "back"}, () => go(t.recipe ? "recipes" : "fam:" + t.family));
   root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
     el("div", null, el("h1", {text: t.name}), el("p", {class: "sub", text: t.desc}))), back));
 
@@ -1538,7 +1538,7 @@ function compareEl(before, after, labels) {
   box.addEventListener("pointerup", () => { on = false; });
   return box;
 }
-const COMPARE_TOOLS = ["remove_bg", "product_photo", "image_compress", "upscale_image", "image_batch", "erase"];
+const COMPARE_TOOLS = ["remove_bg", "product_photo", "image_compress", "upscale_image", "image_batch", "erase", "face_restore"];
 
 /* ---------------------------------------------------------------- capture d'écran */
 PAGES.capture = (root) => {
@@ -1709,6 +1709,135 @@ PAGES.watch = (root) => {
       list.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: x.folder}), el("span", {text: "→ " + x.name + (x.exists ? "" : " · dossier introuvable")})),
         btn("Ouvrir l'outil", {cls: "sm"}, () => go("tool:" + x.tool)), btn("", {cls: "sm iconbtn danger", icon: "trash", title: "Arrêter de surveiller"}, async () => { await call("watch_remove", i); load(); })));
     });
+  }
+  load();
+  return {};
+};
+
+/* ---------------------------------------------------------------- recettes */
+function optsForm(fields, opts, onchange) {
+  // réglages d'un outil (même rendu que la page de l'outil), sans les champs de fichier
+  const box = el("div", {class: "col", style: "gap:14px"});
+  const draw = () => {
+    box.textContent = "";
+    for (const f of fields) {
+      if (["file", "dir", "password"].includes(f.type) || !fieldVisible(f, opts)) continue;
+      const set = (v) => { opts[f.key] = v; onchange && onchange(); if (fields.some((x) => x.show && f.key in x.show)) draw(); };
+      const v = opts[f.key];
+      let c;
+      if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
+      else if (f.type === "select") c = select(f.options, v, set);
+      else if (f.type === "toggle") { box.appendChild(toggle(f.label, v, set)); continue; }
+      else if (f.type === "number") {
+        const inp = el("input", {class: "input", type: "number", min: f.min, max: f.max, step: f.step || 1, value: v, style: "width:140px"});
+        inp.addEventListener("input", () => { opts[f.key] = inp.value; });
+        c = el("div", {class: "row"}, inp, f.unit ? el("span", {class: "muted", text: f.unit}) : null);
+      } else if (f.type === "color") {
+        c = el("input", {type: "color", value: v, class: "colorin"});
+        c.addEventListener("input", () => { opts[f.key] = c.value; });
+      } else {
+        c = el(f.type === "textarea" ? "textarea" : "input", {class: "input", placeholder: f.placeholder || "", autocomplete: "off"});
+        c.value = v || ""; c.addEventListener("input", () => { opts[f.key] = c.value; });
+      }
+      box.appendChild(field(f.label, c));
+    }
+  };
+  draw();
+  return box;
+}
+
+const RECIPE_EXAMPLES = [
+  {name: "Podcast propre", steps: ["denoise", "audio_silence", "audio_normalize"], hint: "Débruiter → couper les silences → volume standard"},
+  {name: "Photo boutique", steps: ["remove_bg", "image_compress"], hint: "Détourer → alléger l'image"},
+  {name: "Vieille photo", steps: ["face_restore", "upscale_image"], hint: "Restaurer les visages → agrandir"},
+  {name: "Vidéo à envoyer", steps: ["stabilize", "video_compress"], hint: "Stabiliser → compresser"},
+];
+
+PAGES.recipes = (root) => {
+  setAccent("utils");
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("utils")}); dot.appendChild(icon("spark", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Recettes"}), el("p", {class: "sub", text: "Enchaîne plusieurs outils : le résultat de chaque étape passe à la suivante."}))),
+    btn("Utilitaires", {cls: "sm ghost", icon: "back"}, () => go("fam:utils"))));
+  const body = el("div", {class: "col", style: "gap:18px"});
+  root.appendChild(body);
+  let DATA = {recipes: [], tools: []};
+  const toolName = (tid) => (TOOL[tid] ? TOOL[tid].name : tid);
+  const toolOptions = () => {
+    const out = [];
+    for (const f of BOOT.catalog) for (const tid of DATA.tools) if (TOOL[tid] && TOOL[tid].family === f.id && !out.some((o) => o[0] === tid)) out.push([tid, famName(f.id) + " · " + TOOL[tid].name]);
+    for (const tid of DATA.tools) if (TOOL[tid] && !out.some((o) => o[0] === tid)) out.push([tid, TOOL[tid].name]);
+    return out;
+  };
+  const defaults = (tid) => { const o = {}; for (const f of (TOOL[tid] || {fields: []}).fields) o[f.key] = f.default; return o; };
+  const refreshSpecs = (specs) => { if (!specs) return; for (const k of Object.keys(TOOL)) if (k.startsWith("r_")) delete TOOL[k]; for (const t of specs) TOOL[t.id] = t; };
+
+  function editor(rec) {
+    body.textContent = "";
+    const R = JSON.parse(JSON.stringify(rec || {name: "", keep: false, steps: []}));
+    if (!R.steps.length && DATA.tools.length) R.steps.push({tid: DATA.tools[0], opts: defaults(DATA.tools[0])});
+    const name = el("input", {class: "input", placeholder: "Nom de la recette (ex. Podcast propre)", value: R.name || ""});
+    name.addEventListener("input", () => { R.name = name.value; });
+    const stepsBox = el("div", {class: "col", style: "gap:14px"});
+    const draw = () => {
+      stepsBox.textContent = "";
+      R.steps.forEach((st, i) => {
+        const sel = select(toolOptions(), st.tid, (v) => { st.tid = v; st.opts = defaults(v); draw(); });
+        sel.style.flex = "1";
+        const head = el("div", {class: "row", style: "gap:10px"},
+          el("span", {style: "background:" + famColor((TOOL[st.tid] || {}).family) + ";color:#fff;font-weight:800;font-size:14px;width:32px;height:32px;border-radius:999px;display:flex;align-items:center;justify-content:center;flex:none", text: String(i + 1)}),
+          sel,
+          btn("", {cls: "sm iconbtn ghost", icon: "up", title: "Monter", disabled: i === 0}, () => { R.steps.splice(i - 1, 0, R.steps.splice(i, 1)[0]); draw(); }),
+          btn("", {cls: "sm iconbtn ghost", icon: "down", title: "Descendre", disabled: i === R.steps.length - 1}, () => { R.steps.splice(i + 1, 0, R.steps.splice(i, 1)[0]); draw(); }),
+          btn("", {cls: "sm iconbtn danger", icon: "trash", title: "Retirer l'étape"}, () => { R.steps.splice(i, 1); draw(); }));
+        const t = TOOL[st.tid];
+        stepsBox.appendChild(el("div", {class: "card col", style: "gap:14px"}, head,
+          t ? el("p", {class: "muted small", style: "margin:0", text: t.desc + " · prend : " + t.accept_label}) : null,
+          t ? optsForm(t.fields, st.opts) : null));
+        if (i < R.steps.length - 1) stepsBox.appendChild(el("div", {class: "muted", style: "text-align:center;font-size:20px;line-height:1", text: "↓"}));
+      });
+    };
+    draw();
+    const add = btn("Ajouter une étape", {icon: "plus"}, () => { const tid = DATA.tools[0]; R.steps.push({tid, opts: defaults(tid)}); draw(); });
+    const keep = toggle("Garder aussi les fichiers des étapes intermédiaires", R.keep, (v) => { R.keep = v; });
+    const save = btn("Enregistrer la recette", {cls: "primary", icon: "check"}, async () => {
+      const r = await call("recipe_save", R);
+      if (!r) return;
+      if (!r.ok) return toast(r.text, true);
+      refreshSpecs(r.specs); toast("Recette enregistrée."); load();
+    });
+    body.append(el("div", {class: "card col", style: "gap:14px"}, el("h2", {text: rec && rec.id ? "Modifier la recette" : "Nouvelle recette"}), field("Nom", name), keep),
+      stepsBox, el("div", {class: "row"}, add, el("div", {class: "spacer"}), btn("Annuler", {cls: "ghost"}, load), save));
+  }
+
+  async function load() {
+    DATA = (await call("recipe_list")) || DATA;
+    body.textContent = "";
+    const list = el("div", {class: "famgrid"});
+    for (const r of DATA.recipes) {
+      const steps = r.steps.map((s) => toolName(s.tid)).join(" → ");
+      const card = el("div", {class: "card col", style: "gap:10px"},
+        el("b", {style: "font-size:16px", text: r.name}), el("span", {class: "muted small", text: steps || "aucune étape"}),
+        el("div", {class: "row", style: "gap:8px;margin-top:4px"},
+          btn("Lancer", {cls: "primary sm", icon: "resume"}, () => go("tool:r_" + r.id)),
+          btn("Modifier", {cls: "sm"}, () => editor(r)),
+          btn("", {cls: "sm iconbtn danger", icon: "trash", title: "Supprimer"}, async () => {
+            if (!confirmBox(`Supprimer la recette « ${r.name} » ?`)) return;
+            const x = await call("recipe_delete", r.id); refreshSpecs(x && x.specs); load(); })));
+      list.appendChild(card);
+    }
+    const newB = btn("Nouvelle recette", {cls: "primary", icon: "plus"}, () => editor(null));
+    body.append(el("div", {class: "row"}, el("h2", {text: DATA.recipes.length ? "Mes recettes" : "Aucune recette pour l'instant"}), el("div", {class: "spacer"}), newB));
+    if (DATA.recipes.length) body.appendChild(list);
+    const ex = el("div", {class: "famgrid"});
+    for (const e of RECIPE_EXAMPLES) {
+      if (!e.steps.every((t) => DATA.tools.includes(t))) continue;
+      const b = el("button", {class: "bigtool", type: "button", style: `--fc:${famSoft("utils")};--fi:${famInk("utils")}`},
+        el("b", {text: e.name}), el("span", {text: e.hint}));
+      b.addEventListener("click", () => editor({name: e.name, keep: false, steps: e.steps.map((t) => ({tid: t, opts: defaults(t)}))}));
+      ex.appendChild(b);
+    }
+    if (ex.children.length) body.append(el("h2", {style: "margin-top:8px", text: "Pour démarrer"}), ex);
   }
   load();
   return {};

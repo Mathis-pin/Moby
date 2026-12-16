@@ -53,10 +53,12 @@ EXT = {
     "font": (".ttf", ".otf", ".woff", ".woff2"),
     "archive": (".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz"),
     "3d": (".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".off"),
+    "office": (".doc", ".docx", ".odt", ".rtf", ".txt", ".htm", ".html", ".wpd", ".xls", ".xlsx", ".ods", ".csv",
+               ".ppt", ".pptx", ".odp", ".pps", ".ppsx"),
     "any": (),
 }
 FAMILY_LABEL = {"video": "Vidéos", "audio": "Sons", "image": "Images", "gif": "GIF", "pdf": "PDF", "sub": "Sous-titres",
-                "font": "Polices", "archive": "Archives", "3d": "Modèles 3D", "any": "Tous les fichiers"}
+                "font": "Polices", "archive": "Archives", "3d": "Modèles 3D", "office": "Documents", "any": "Tous les fichiers"}
 
 
 def kind_of(path):
@@ -1834,3 +1836,152 @@ class ToolRunner:
 
     def saved(self):
         return [j.to_dict() for j in self.jobs if j.state in ("queued", "running", "paused", "stopped") and j.tid not in ("erase", "sub_editor")]
+
+
+# --------------------------------------------------------------------------
+# Recettes : plusieurs outils enchaînés, chaque résultat passe à l'étape suivante
+# --------------------------------------------------------------------------
+RECIPES_FILE = os.path.join(O.DEP_DIR, "recettes.json")
+RECIPES = {}
+NOT_IN_RECIPES = {"sub_editor", "erase", "duplicates", "hash", "audio_bpm", "mesh_measure", "qr", "tidy", "rename", "archive",
+                  "image_meta", "ocr"}
+
+
+def recipe_tools():
+    """Outils qu'on peut mettre dans une recette (ceux qui prennent des fichiers et en créent, sans fichier à choisir en plus)."""
+    return [t["id"] for t in TOOLS.values() if t["kind"] == "files" and t["id"] not in NOT_IN_RECIPES and not t["id"].startswith("r_")
+            and t["per_file"] and not any(f["type"] in ("file", "password") for f in t["fields"])]
+
+
+def _accepts(t, path):
+    if "any" in t["accept"]:
+        return True
+    e = os.path.splitext(path)[1].lower()
+    return any(e in EXT.get(a, ()) for a in t["accept"])
+
+
+class _StepCtx(Ctx):
+    """Contexte d'une étape : l'avancement et les contrôles remontent à la tâche de la recette."""
+
+    def __init__(self, outer, si, ns):
+        super().__init__(outer.job, outer.runner)
+        self.outer, self.si, self.ns = outer, si, ns
+
+    def check(self):
+        self.outer.check()
+
+    def step(self, p, status=None):
+        frac = (self.i + max(0.0, min(100.0, p)) / 100.0) / max(1, self.n)
+        name = TOOLS[self.tid]["name"] if getattr(self, "tid", None) in TOOLS else ""
+        self.outer.step((self.si + frac) / max(1, self.ns) * 100,
+                        f"Étape {self.si + 1}/{self.ns} · {name}" + (f" · {status}" if status else ""))
+
+
+def _run_recipe(rid, ctx, f, o):
+    r = RECIPES.get(rid)
+    if not r:
+        raise ToolError("Cette recette n'existe plus.")
+    steps = [s for s in r["steps"] if s.get("tid") in TOOLS]
+    if not steps:
+        raise ToolError("La recette est vide.")
+    job = ctx.job
+    current = [f]
+    made = []                                   # fichiers créés aux étapes intermédiaires
+    first_out = len(job.outputs)
+    for si, st in enumerate(steps):
+        t = TOOLS[st["tid"]]
+        opts = clean_opts(t, st.get("opts"))
+        if job.opts.get("_dir"):
+            opts["_dir"] = job.opts["_dir"]
+        inputs = [p for p in current if _accepts(t, p)]
+        if not inputs:
+            raise ToolError(f"Étape {si + 1} ({t['name']}) : le fichier de l'étape précédente ne lui convient pas.")
+        sc = _StepCtx(ctx, si, len(steps))
+        sc.tid = st["tid"]
+        before = len(job.outputs)
+        sc.n = len(inputs)
+        job.report["summary"] = ""
+        for i, p in enumerate(inputs):
+            sc.i = i
+            sc.step(0)
+            t["run"](sc, p, opts)
+        new = [p for p in job.outputs[before:] if os.path.exists(p)]
+        if si < len(steps) - 1 and new:
+            made += new
+            current = new
+        elif si == len(steps) - 1:
+            current = new or current
+    if not r.get("keep"):
+        for p in made:
+            if p not in current and os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        job.outputs[first_out:] = [p for p in current if p != f]
+
+
+def _register(rid, r):
+    steps = [s for s in r.get("steps", []) if s.get("tid") in TOOLS]
+    first = TOOLS[steps[0]["tid"]] if steps else None
+    names = " → ".join(TOOLS[s["tid"]]["name"] for s in steps) or "aucune étape"
+    TOOLS["r_" + rid] = dict(id="r_" + rid, name=r.get("name") or "Recette", family="utils", desc=names,
+                             accept=list(first["accept"]) if first else ["any"], multi=True, fields=[], kind="files",
+                             per_file=True, note="Recette : " + names + ("" if r.get("keep") else
+                                                                         ". Seul le résultat final est gardé."),
+                             min_files=1, run=lambda ctx, f, o, _rid=rid: _run_recipe(_rid, ctx, f, o),
+                             inspect=None, preview=None, button="Lancer la recette", recipe=True)
+
+
+def load_recipes():
+    global RECIPES
+    try:
+        with open(RECIPES_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        RECIPES = {str(k)[:20]: v for k, v in data.items() if isinstance(v, dict)}
+    except Exception:
+        RECIPES = {}
+    for k in [k for k in TOOLS if k.startswith("r_")]:
+        del TOOLS[k]
+    for rid, r in RECIPES.items():
+        _register(rid, r)
+
+
+def save_recipe(rec):
+    """rec = {id?, name, keep, steps: [{tid, opts}]} venant de l'interface : tout est revérifié."""
+    rec = rec if isinstance(rec, dict) else {}
+    rid = re.sub(r"[^a-z0-9]", "", str(rec.get("id") or ""))[:12] or format(int(time.time() * 1000) % 36 ** 8, "x")
+    allowed = set(recipe_tools())
+    steps = []
+    for s in (rec.get("steps") or [])[:12]:
+        if isinstance(s, dict) and s.get("tid") in allowed:
+            o = clean_opts(TOOLS[s["tid"]], s.get("opts"))
+            for fld in TOOLS[s["tid"]]["fields"]:
+                if fld["type"] in ("file", "dir", "password"):
+                    o[fld["key"]] = ""                  # pas de chemin ni de mot de passe enregistré dans une recette
+            steps.append({"tid": s["tid"], "opts": o})
+    if not steps:
+        return {"ok": False, "text": "Ajoute au moins une étape."}
+    name = " ".join(str(rec.get("name") or "").split())[:60] or "Ma recette"
+    RECIPES[rid] = {"name": name, "keep": bool(rec.get("keep")), "steps": steps}
+    _write_recipes()
+    _register(rid, RECIPES[rid])
+    return {"ok": True, "id": rid}
+
+
+def delete_recipe(rid):
+    rid = str(rid)[:20]
+    if rid in RECIPES:
+        del RECIPES[rid]
+        TOOLS.pop("r_" + rid, None)
+        _write_recipes()
+        return True
+    return False
+
+
+def _write_recipes():
+    os.makedirs(O.DEP_DIR, exist_ok=True)
+    tmp = RECIPES_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(RECIPES, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, RECIPES_FILE)

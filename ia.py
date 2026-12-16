@@ -33,20 +33,24 @@ HAS_NVIDIA = bool(shutil.which("nvidia-smi")) if IS_WIN else False
 # Modèles téléchargeables
 # --------------------------------------------------------------------------
 WHISPER_REL = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/"
+NLLB = "https://huggingface.co/JustFrederik/nllb-200-distilled-"
+NLLB_FILES = ["model.bin", "config.json", "shared_vocabulary.txt", "sentencepiece.bpe.model"]
 ASSETS = {
-    "whisper": {"label": "Moteur de transcription (whisper.cpp)", "size": 290 if HAS_NVIDIA else 22,
-                "desc": "Fait tourner Whisper" + (" sur ta carte NVIDIA." if HAS_NVIDIA else " sur le processeur."),
-                "zip": WHISPER_REL + ("whisper-bin-win-cuda-11.8.0-x64.zip" if HAS_NVIDIA else "whisper-blas-bin-x64.zip"),
+    "whisper": {"label": "Moteur de transcription (whisper.cpp)", "size": 290 if HAS_NVIDIA else 3 if IS_MAC else 22,
+                "desc": "Fait tourner Whisper" + (" sur ta carte NVIDIA." if HAS_NVIDIA else " sur la puce Apple (Metal)." if IS_MAC
+                                                  else " sur le processeur."),
+                "zip": (WHISPER_REL + ("whisper-bin-win-cuda-11.8.0-x64.zip" if HAS_NVIDIA else "whisper-blas-bin-x64.zip")) if IS_WIN
+                else "https://github.com/Mathis-pin/Moby/releases/latest/download/whisper-mac.zip",
                 "extra": [("https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin", "silero-vad.bin")],
-                "check": "whisper-cli.exe", "os": ["win"]},
+                "check": "whisper-cli" + (".exe" if IS_WIN else ""), "os": ["win", "mac"]},
     "whisper_turbo": {"label": "Whisper large-v3 turbo", "size": 874, "group": "Transcription",
                       "desc": "Transcription très précise et rapide (conseillé).",
                       "files": [("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo-q8_0.bin")],
-                      "os": ["win"]},
+                      "os": ["win", "mac"]},
     "whisper_large": {"label": "Whisper large-v3", "size": 3100, "group": "Transcription",
                       "desc": "La plus précise, environ 3 fois plus lente.",
                       "files": [("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin", "ggml-large-v3.bin")],
-                      "os": ["win"]},
+                      "os": ["win", "mac"]},
     "birefnet": {"label": "BiRefNet (détourage)", "size": 973, "group": "Image",
                  "desc": "Le meilleur détourage : cheveux, poils, objets fins.",
                  "files": [("https://github.com/danielgatis/rembg/releases/download/v0.0.0/BiRefNet-general-epoch_244.onnx", "birefnet.onnx")]},
@@ -67,8 +71,20 @@ ASSETS = {
              "zip": "https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-"
                     + ("windows" if IS_WIN else "macos" if IS_MAC else "ubuntu") + ".zip",
              "keep": ["rife-v4.6"], "check": "rife-ncnn-vulkan" + (".exe" if IS_WIN else "")},
+    "nllb": {"label": "NLLB-200 (traduction)", "size": 630, "group": "Texte",
+             "desc": "Traduit des sous-titres dans 200 langues, sur ton ordinateur.",
+             "files": [(NLLB + "600M-ct2-int8/resolve/main/" + n, n) for n in NLLB_FILES], "check": "model.bin"},
+    "nllb_big": {"label": "NLLB-200 1,3 milliard (traduction précise)", "size": 1390, "group": "Texte",
+                 "desc": "Traduction plus naturelle, environ deux fois plus lente.",
+                 "files": [(NLLB + "1.3B-ct2-int8/resolve/main/" + n, n) for n in NLLB_FILES], "check": "model.bin"},
+    "libreoffice": {"label": "LibreOffice (documents)", "size": 380, "group": "Documents",
+                    "desc": "Convertit Word, Excel, PowerPoint et PDF. Rangé dans Moby, rien n'est installé sur ton système (1,5 Go une fois décompressé).",
+                    "custom": lambda inst, tmp: _install_lo(inst, tmp), "check": "soffice.com" if IS_WIN else "soffice", "os": ["win", "mac"]},
+    "gfpgan": {"label": "GFPGAN 1.4 (visages)", "size": 340, "group": "Image",
+               "desc": "Redonne de la netteté aux visages flous, anciens ou compressés.",
+               "files": [("https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/gfpgan_1.4.onnx", "gfpgan.onnx")]},
     "yunet": {"label": "YuNet (détection des visages)", "size": 1, "group": "Vidéo",
-              "desc": "Repère les visages pour le recadrage vertical.",
+              "desc": "Repère les visages (recadrage vertical, restauration).",
               "files": [("https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx", "yunet.onnx")]},
 }
 
@@ -186,6 +202,12 @@ class AssetInstaller:
         tmp = final + ".part"
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
+        if "custom" in a:
+            a["custom"](self, tmp)
+            shutil.rmtree(final, ignore_errors=True)
+            os.replace(tmp, final)
+            self.progress, self.status, self.speed = 100.0, "Installé", ""
+            return
         steps = (1 if "zip" in a else 0) + len(a.get("files", [])) + len(a.get("extra", []))
         k = 0
         if "zip" in a:
@@ -854,9 +876,366 @@ def t_vertical(ctx, f, o):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ==========================================================================
+# Restauration des visages (YuNet pour trouver les visages, GFPGAN pour les refaire)
+# ==========================================================================
+FFHQ_5 = [[192.98138, 239.94708], [318.90277, 240.1936], [256.63416, 314.01935], [201.26117, 371.41043], [313.08905, 371.15118]]
+
+
+def find_faces(bgr, min_size=24):
+    """[(score, 5 points (x, y))] sur l'image entière (la détection tourne sur une copie réduite)."""
+    import cv2
+    import numpy as np
+    h, w = bgr.shape[:2]
+    sc = min(1.0, 1600 / max(h, w))
+    small = cv2.resize(bgr, (max(1, int(w * sc)), max(1, int(h * sc))), interpolation=cv2.INTER_AREA) if sc < 1 else bgr
+    det = cv2.FaceDetectorYN.create(path_of("yunet"), "", (small.shape[1], small.shape[0]), 0.6, 0.3, 5000)
+    _, faces = det.detect(small)
+    out = []
+    for r in (faces if faces is not None else []):
+        if min(r[2], r[3]) / sc < min_size:
+            continue
+        pts = np.array(r[4:14], np.float32).reshape(5, 2) / sc
+        out.append((float(r[14]), pts))
+    return out
+
+
+def restore_face(bgr, pts, strength):
+    """Aligne le visage sur 512 px, le passe dans GFPGAN, puis le recolle avec un masque doux."""
+    import cv2
+    import numpy as np
+    M, _ = cv2.estimateAffinePartial2D(pts, np.array(FFHQ_5, np.float32), method=cv2.LMEDS)
+    if M is None:
+        return bgr
+    crop = cv2.warpAffine(bgr, M, (512, 512), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+    x = crop[:, :, ::-1].astype(np.float32) / 255.0
+    x = ((x - 0.5) / 0.5).transpose(2, 0, 1)[None]
+    y = run_model("gfpgan", {session("gfpgan").get_inputs()[0].name: x})[0][0]
+    y = ((np.clip(y, -1, 1) + 1) / 2 * 255).transpose(1, 2, 0)[:, :, ::-1]
+    y = (strength * y + (1 - strength) * crop.astype(np.float32)).clip(0, 255).astype(np.uint8)
+    h, w = bgr.shape[:2]
+    Mi = cv2.invertAffineTransform(M)
+    back = cv2.warpAffine(y, Mi, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    mask = np.zeros((512, 512), np.float32)
+    cv2.rectangle(mask, (26, 26), (486, 486), 1.0, -1)
+    mask = cv2.GaussianBlur(mask, (0, 0), 14)
+    m = cv2.warpAffine(mask, Mi, (w, h), flags=cv2.INTER_LINEAR)[:, :, None]
+    return (m * back.astype(np.float32) + (1 - m) * bgr.astype(np.float32)).clip(0, 255).astype(np.uint8)
+
+
+@tool("face_restore", "Restaurer les visages", "image",
+      "Rend nets les visages flous, pixelisés ou abîmés (vieilles photos, captures, photos de groupe).",
+      accept=("image",),
+      fields=[F("strength", "Intensité", "seg", "natural", options=[["light", "Légère"], ["natural", "Naturelle"], ["max", "Maximale"]]),
+              F("upscale", "Agrandir la photo ×2 d'abord", "toggle", False)],
+      note="Seuls les visages sont refaits : le reste de la photo ne change pas. L'agrandissement ×2 utilise Real-ESRGAN s'il est installé.")
+def t_face_restore(ctx, f, o):
+    import cv2
+    import numpy as np
+    need("yunet", "gfpgan")
+    im = T._open_img(f)
+    alpha = im.getchannel("A") if im.mode in ("RGBA", "LA") else None
+    bgr = cv2.cvtColor(np.array(im.convert("RGB")), cv2.COLOR_RGB2BGR)
+    if o["upscale"]:
+        ctx.step(5, "Agrandissement ×2…")
+        if os.path.exists(O.ESRGAN):
+            tmp = tempfile.mkdtemp(prefix="moby_")
+            cv2.imwrite(os.path.join(tmp, "in.png"), bgr)
+            rc, _ = ctx.proc([O.ESRGAN, "-i", os.path.join(tmp, "in.png"), "-o", os.path.join(tmp, "out.png"), "-n", "realesrgan-x4plus",
+                              "-s", "4", "-f", "png"], cwd=O.ESRGAN_DIR)
+            big = cv2.imread(os.path.join(tmp, "out.png")) if rc == 0 else None
+            shutil.rmtree(tmp, ignore_errors=True)
+            bgr = cv2.resize(big, (bgr.shape[1] * 2, bgr.shape[0] * 2), interpolation=cv2.INTER_AREA) if big is not None else \
+                cv2.resize(bgr, (bgr.shape[1] * 2, bgr.shape[0] * 2), interpolation=cv2.INTER_LANCZOS4)
+        else:
+            bgr = cv2.resize(bgr, (bgr.shape[1] * 2, bgr.shape[0] * 2), interpolation=cv2.INTER_LANCZOS4)
+        if alpha is not None:
+            alpha = alpha.resize((bgr.shape[1], bgr.shape[0]), Image.LANCZOS)
+    ctx.step(30, "Recherche des visages…")
+    faces = find_faces(bgr)
+    if not faces:
+        raise ToolError("Aucun visage trouvé sur cette image.")
+    k = {"light": 0.5, "natural": 0.8, "max": 1.0}[o["strength"]]
+    for i, (_, pts) in enumerate(faces):
+        ctx.check()
+        ctx.step(35 + 60 * i / len(faces), f"Visage {i + 1} sur {len(faces)}…")
+        bgr = restore_face(bgr, pts, k)
+    res = Image.fromarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
+    if alpha is not None:
+        res.putalpha(alpha)
+    ext = os.path.splitext(f)[1].lower()
+    out = ctx.out(f, "_visages", ext if ext in (".jpg", ".jpeg", ".png", ".webp") and not (alpha is not None and ext in (".jpg", ".jpeg")) else ".png")
+    if out.lower().endswith((".jpg", ".jpeg")):
+        res.convert("RGB").save(out, quality=95)
+    else:
+        res.save(out)
+    ctx.add(out)
+    ctx.say(f"{len(faces)} visage{'s' if len(faces) > 1 else ''} restauré{'s' if len(faces) > 1 else ''}.")
+
+
+
+# --------------------------------------------------------------------------
+# LibreOffice (documents) : installé dans le dossier de Moby, rien n'est ajouté au système
+# --------------------------------------------------------------------------
+LO_ROOT = "https://download.documentfoundation.org/libreoffice/stable/"
+
+
+def _lo_version():
+    html = O.http_get(LO_ROOT, timeout=30).decode("utf-8", "replace")
+    vers = set(re.findall(r'href="(\d+\.\d+\.\d+)/"', html))
+    if not vers:
+        raise RuntimeError("version de LibreOffice introuvable")
+    return max(vers, key=lambda v: tuple(int(x) for x in v.split(".")))
+
+
+def _dir_mb(d):
+    n = 0
+    for root, _, fs in os.walk(d):
+        for x in fs:
+            try:
+                n += os.path.getsize(os.path.join(root, x))
+            except OSError:
+                pass
+    return n / 1024 ** 2
+
+
+def _install_lo(inst, tmp):
+    ver = _lo_version()
+    if IS_WIN:
+        msi = os.path.join(tmp, "lo.msi")
+        inst._get(f"{LO_ROOT}{ver}/win/x86_64/LibreOffice_{ver}_Win_x86-64.msi", msi, (0, 30))
+        target = os.path.join(tmp, "lo")
+        # « installation administrative » : simple extraction des fichiers, sans droits administrateur
+        p = subprocess.Popen(f'msiexec /a "{msi}" /qn TARGETDIR="{target}"', creationflags=O.NO_WINDOW)
+        t0 = time.time()
+        while p.poll() is None:
+            if inst.cancel:
+                O.kill_tree(p)
+                raise RuntimeError("annulé")
+            time.sleep(3)
+            done = max(_dir_mb(target) / 1550, (time.time() - t0) / 330)   # environ 5 minutes sur un PC récent
+            inst.progress = min(97.0, 30 + 67 * done)
+            inst.status, inst.speed = f"Décompression… version {ver} (quelques minutes)", ""
+        if p.returncode != 0 or not find(target, "soffice.com"):
+            raise RuntimeError(f"extraction impossible (code {p.returncode})")
+        try:
+            os.remove(os.path.join(target, "lo.msi"))
+        except OSError:
+            pass
+        os.remove(msi)
+    elif IS_MAC:
+        import platform
+        arch = "aarch64" if platform.machine() == "arm64" else "x86_64"
+        dmg = os.path.join(tmp, "lo.dmg")
+        inst._get(f"{LO_ROOT}{ver}/mac/{arch}/LibreOffice_{ver}_MacOS_{arch}.dmg", dmg, (0, 70))
+        inst.status, inst.speed = "Copie de LibreOffice…", ""
+        mnt = os.path.join(tmp, "mnt")
+        os.makedirs(mnt, exist_ok=True)
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-readonly", "-noverify", "-mountpoint", mnt, dmg], check=True,
+                       capture_output=True)
+        try:
+            app = next((os.path.join(mnt, x) for x in os.listdir(mnt) if x.endswith(".app")), "")
+            subprocess.run(["ditto", app, os.path.join(tmp, "LibreOffice.app")], check=True, capture_output=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", mnt, "-force"], capture_output=True)
+        os.remove(dmg)
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", os.path.join(tmp, "LibreOffice.app")], capture_output=True)
+    else:
+        raise RuntimeError("non disponible sur ce système")
+
+
+WRITER = (".doc", ".docx", ".odt", ".rtf", ".txt", ".htm", ".html", ".wpd")
+CALC = (".xls", ".xlsx", ".ods", ".csv")
+IMPRESS = (".ppt", ".pptx", ".odp", ".pps", ".ppsx")
+LO_TARGETS = {"pdf": "pdf", "docx": "docx", "xlsx": "xlsx", "pptx": "pptx", "txt": "txt:Text (encoded):UTF8",
+              "epub": "epub", "csv": "csv:Text - txt - csv (StarCalc):44,34,UTF8", "odt": "odt", "ods": "ods", "odp": "odp"}
+
+
+def lo_convert(ctx, src, fmt, infilter=None, span=(5, 98)):
+    need("libreoffice")
+    exe = path_of("libreoffice")
+    from pathlib import Path
+    prof = Path(IA_DIR, "libreoffice-profil").resolve().as_uri()
+    out_dir = tempfile.mkdtemp(prefix="moby_")
+    cmd = [exe, "--headless", "--norestore", "--nologo", "--nodefault", "--nolockcheck", f"-env:UserInstallation={prof}"]
+    if infilter:
+        cmd.append(f"--infilter={infilter}")
+    cmd += ["--convert-to", LO_TARGETS[fmt], "--outdir", out_dir, os.path.abspath(src)]
+    ctx.step(span[0], "Conversion… (le premier lancement de LibreOffice prend un peu plus de temps)")
+    rc, tail = ctx.proc(cmd, cwd=os.path.dirname(exe))
+    made = [os.path.join(out_dir, x) for x in os.listdir(out_dir)]
+    if not made:
+        shutil.rmtree(out_dir, ignore_errors=True)
+        raise ToolError("LibreOffice n'a pas pu convertir ce fichier" + (f" : {tail[-1]}" if tail else "."))
+    out = ctx.out(src, "", "." + fmt)
+    shutil.move(made[0], out)
+    shutil.rmtree(out_dir, ignore_errors=True)
+    ctx.step(span[1])
+    return ctx.add(out)
+
+
+def _doc_kind(f):
+    e = os.path.splitext(f)[1].lower()
+    return "writer" if e in WRITER else "calc" if e in CALC else "impress" if e in IMPRESS else "pdf" if e == ".pdf" else ""
+
+
+@tool("doc_convert", "Documents", "convert", "Convertit Word, Excel, PowerPoint, OpenDocument et PDF entre eux (avec LibreOffice).",
+      accept=("office", "pdf"),
+      fields=[F("to", "Convertir en", "seg", "pdf", options=[["pdf", "PDF"], ["word", "Word"], ["excel", "Excel"], ["ppt", "PowerPoint"],
+                                                              ["open", "OpenDocument"], ["txt", "Texte"], ["epub", "EPUB"]])],
+      note="Word, texte et EPUB pour les documents ; Excel et CSV pour les tableurs ; PowerPoint pour les présentations. "
+           "Un PDF peut devenir un document Word modifiable.")
+def t_doc_convert(ctx, f, o):
+    k = _doc_kind(f)
+    to = o["to"]
+    table = {"writer": {"pdf": "pdf", "word": "docx", "open": "odt", "txt": "txt", "epub": "epub"},
+             "calc": {"pdf": "pdf", "excel": "xlsx", "open": "ods", "txt": "csv"},
+             "impress": {"pdf": "pdf", "ppt": "pptx", "open": "odp"},
+             "pdf": {"word": "docx", "open": "odt"}}
+    fmt = table.get(k, {}).get(to)
+    if not fmt:
+        ok = ", ".join({"pdf": "PDF", "word": "Word", "excel": "Excel", "ppt": "PowerPoint", "open": "OpenDocument", "txt": "Texte",
+                        "epub": "EPUB"}[x] for x in table.get(k, {}))
+        what = {"writer": "Un document texte", "calc": "Un tableur", "impress": "Une présentation", "pdf": "Un PDF"}.get(k, "Ce fichier")
+        raise ToolError(f"{what} peut devenir : {ok}.")
+    if os.path.splitext(f)[1].lower() == "." + fmt:
+        raise ToolError("Le fichier est déjà dans ce format.")
+    lo_convert(ctx, f, fmt, infilter="writer_pdf_import" if k == "pdf" else None)
+
+
+@tool("office_pdf", "Bureautique vers PDF", "pdf", "Transforme des documents Word, Excel ou PowerPoint en PDF, mise en page comprise.",
+      accept=("office",), button="Convertir en PDF")
+def t_office_pdf(ctx, f, o):
+    lo_convert(ctx, f, "pdf")
+
+
+@tool("pdf_word", "PDF vers Word", "pdf", "Rend un PDF modifiable dans Word ou LibreOffice.",
+      accept=("pdf",),
+      fields=[F("fmt", "Format", "seg", "docx", options=[["docx", "Word (DOCX)"], ["odt", "OpenDocument (ODT)"]])],
+      note="Le texte et la mise en page sont gardés au mieux. Pour un PDF scanné (une photo de page), passe d'abord par « Lire un scan ».")
+def t_pdf_word(ctx, f, o):
+    lo_convert(ctx, f, o["fmt"], infilter="writer_pdf_import")
+
+
+# ==========================================================================
+# Traduction de sous-titres (NLLB-200, hors ligne)
+# ==========================================================================
+NLLB_LANGS = [["fr", "Français", "fra_Latn"], ["en", "Anglais", "eng_Latn"], ["es", "Espagnol", "spa_Latn"],
+              ["de", "Allemand", "deu_Latn"], ["it", "Italien", "ita_Latn"], ["pt", "Portugais", "por_Latn"],
+              ["nl", "Néerlandais", "nld_Latn"], ["pl", "Polonais", "pol_Latn"], ["ru", "Russe", "rus_Cyrl"],
+              ["uk", "Ukrainien", "ukr_Cyrl"], ["tr", "Turc", "tur_Latn"], ["ar", "Arabe", "arb_Arab"],
+              ["ja", "Japonais", "jpn_Jpan"], ["ko", "Coréen", "kor_Hang"], ["zh", "Chinois", "zho_Hans"],
+              ["hi", "Hindi", "hin_Deva"], ["vi", "Vietnamien", "vie_Latn"], ["id", "Indonésien", "ind_Latn"]]
+_NLLB_CODE = {a: c for a, _, c in NLLB_LANGS}
+_TR = {}
+
+
+def _translator(key):
+    if key not in _TR:
+        try:
+            import ctranslate2
+            import sentencepiece as spm
+        except Exception:
+            raise ToolError("Le module de traduction manque dans cette version de Moby.")
+        d = os.path.dirname(path_of(key))
+        tr = None
+        try:
+            if ctranslate2.get_cuda_device_count() > 0:
+                tr = ctranslate2.Translator(d, device="cuda", compute_type="int8_float16")
+        except Exception:
+            tr = None
+        if tr is None:
+            tr = ctranslate2.Translator(d, device="cpu", compute_type="int8", intra_threads=max(2, (os.cpu_count() or 4) - 1))
+        _TR.clear()
+        _TR[key] = (tr, spm.SentencePieceProcessor(model_file=os.path.join(d, "sentencepiece.bpe.model")))
+    return _TR[key]
+
+
+def translate_lines(ctx, key, lines, src, dst, span=(5, 95)):
+    """Traduit une liste de phrases, par paquets, avec progression."""
+    tr, sp = _translator(key)
+    s_code, d_code = _NLLB_CODE[src], _NLLB_CODE[dst]
+    out = [""] * len(lines)
+    todo = [i for i, t in enumerate(lines) if t.strip()]
+    for k in range(0, len(todo), 16):
+        ctx.check()
+        idx = todo[k:k + 16]
+        toks = [[s_code] + sp.encode(lines[i], out_type=str)[:400] + ["</s>"] for i in idx]
+        try:
+            res = tr.translate_batch(toks, target_prefix=[[d_code]] * len(toks), beam_size=4, max_decoding_length=300,
+                                     repetition_penalty=1.1)
+        except RuntimeError as e:
+            if "cuda" not in str(e).lower() and "cublas" not in str(e).lower():
+                raise
+            _TR.clear()                                    # la carte refuse : on repasse sur le processeur
+            import ctranslate2
+            d = os.path.dirname(path_of(key))
+            _TR[key] = (ctranslate2.Translator(d, device="cpu", compute_type="int8"), sp)
+            tr = _TR[key][0]
+            res = tr.translate_batch(toks, target_prefix=[[d_code]] * len(toks), beam_size=4, max_decoding_length=300,
+                                     repetition_penalty=1.1)
+        for i, r in zip(idx, res):
+            hyp = [t for t in r.hypotheses[0] if t != d_code]
+            out[i] = sp.decode(hyp).strip()
+        a, b = span
+        ctx.step(a + (b - a) * min(1, (k + 16) / max(1, len(todo))), f"Traduction… {min(len(todo), k + 16)}/{len(todo)}")
+    return out
+
+
+def _wrap(text, width=42):
+    """Coupe une réplique en deux lignes équilibrées si elle est trop longue."""
+    text = " ".join(text.split())
+    if len(text) <= width or " " not in text:
+        return text
+    mid = len(text) // 2
+    cuts = [i for i, c in enumerate(text) if c == " "]
+    i = min(cuts, key=lambda c: abs(c - mid))
+    return text[:i] + "\n" + text[i + 1:]
+
+
+@tool("sub_translate", "Traduire des sous-titres", "video",
+      "Traduit un fichier de sous-titres dans une autre langue, sur ton ordinateur (aucun envoi sur Internet).",
+      accept=("sub",),
+      fields=[F("src", "Langue des sous-titres", "select", "en", options=[[a, b] for a, b, _ in NLLB_LANGS]),
+              F("dst", "Traduire en", "select", "fr", options=[[a, b] for a, b, _ in NLLB_LANGS]),
+              F("model", "Qualité", "seg", "fast", options=[["fast", "Rapide"], ["best", "Plus naturelle"]]),
+              F("fmt", "Format", "seg", "same", options=[["same", "Comme l'original"], ["srt", "SRT"], ["vtt", "VTT"]])],
+      note="Le minutage est conservé à l'identique. Tu peux relire la traduction dans l'éditeur de sous-titres.")
+def t_sub_translate(ctx, f, o):
+    if o["src"] == o["dst"]:
+        raise ToolError("Choisis une langue d'arrivée différente de celle des sous-titres.")
+    key = "nllb_big" if o["model"] == "best" else "nllb"
+    need(key)
+    ext = os.path.splitext(f)[1].lower()
+    src = f
+    tmp = None
+    if ext in (".ass", ".ssa"):
+        tmp = tempfile.mkdtemp(prefix="moby_")
+        src = os.path.join(tmp, "subs.srt")
+        ctx.ffmpeg(["-i", f, src], 0, "Lecture des sous-titres…", (0, 3))
+    segs = read_subs(src)
+    if not segs:
+        raise ToolError("Aucun sous-titre lisible dans ce fichier.")
+    ctx.step(4, "Chargement du modèle de traduction…")
+    lines = [" ".join(s["text"].split()) for s in segs]
+    done = translate_lines(ctx, key, lines, o["src"], o["dst"], (5, 96))
+    for s, t in zip(segs, done):
+        s["text"] = _wrap(t or s["text"])
+    fmt = o["fmt"] if o["fmt"] != "same" else ("vtt" if ext == ".vtt" else "srt")
+    out = ctx.out(f, "." + o["dst"], "." + fmt)
+    (write_vtt if fmt == "vtt" else write_srt)(out, segs)
+    if tmp:
+        shutil.rmtree(tmp, ignore_errors=True)
+    ctx.add(out)
+    ctx.say(f"{len(segs)} sous-titres traduits ({dict((a, b) for a, b, _ in NLLB_LANGS)[o['src']]} → "
+            f"{dict((a, b) for a, b, _ in NLLB_LANGS)[o['dst']]}).")
+
+
 NEEDS = {"transcribe": [["whisper"], ["whisper_turbo", "whisper_large"]], "remove_bg": [["birefnet", "birefnet_lite"]],
          "product_photo": [["birefnet", "birefnet_lite"]], "erase": [["lama"]], "separate": [["mdx_voc"]], "denoise": [["rnnoise"]],
-         "interpolate": [["rife"]], "vertical": [["yunet"]]}
+         "interpolate": [["rife"]], "vertical": [["yunet"]],
+         "sub_translate": [["nllb", "nllb_big"]], "face_restore": [["yunet"], ["gfpgan"]],
+         "doc_convert": [["libreoffice"]], "office_pdf": [["libreoffice"]], "pdf_word": [["libreoffice"]]}
 
 
 def needs_for(tid):

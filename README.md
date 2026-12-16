@@ -5,7 +5,7 @@
 <h1 align="center">Moby</h1>
 
 <p align="center"><b>Ta boîte à outils, sur ton ordinateur.</b><br>
-Télécharger, convertir, améliorer avec l'IA : plus de 40 outils dans une seule appli, sans compte, sans abonnement, sans envoyer tes fichiers sur Internet.</p>
+Télécharger, convertir, améliorer avec l'IA : près de 50 outils dans une seule appli, sans compte, sans abonnement, sans envoyer tes fichiers sur Internet.</p>
 
 <p align="center">
   <a href="https://github.com/Mathis-pin/Moby/releases/latest"><b>⬇ Télécharger pour Windows ou Mac</b></a>
@@ -18,14 +18,14 @@ Télécharger, convertir, améliorer avec l'IA : plus de 40 outils dans une seul
 | | |
 |---|---|
 | **Télécharger** | YouTube, Instagram, TikTok, X, Vimeo, SoundCloud… en qualité maximale (vidéo, audio, films), recherche de vidéos et de chaînes, historique. |
-| **Convertir** | Vidéo, audio, image et PDF (MP4, MOV ProRes, MKV, WebM, GIF, MP3, WAV, FLAC, JPG, PNG, WebP, ICO…), sous-titres, polices, modèles 3D, image → SVG pour la découpe. |
-| **Vidéo** | Upscaling IA jusqu'en 4K (Real-ESRGAN, SeedVR2) avec aperçu avant/après, couper et assembler, compresser à une taille précise, sous-titres (intégrés ou incrustés), transcription automatique avec éditeur, recadrage vertical qui suit le visage, 60 images/s, stabilisation, enregistrement de l'écran. |
+| **Convertir** | Vidéo, audio, image et PDF (MP4, MOV ProRes, MKV, WebM, GIF, MP3, WAV, FLAC, JPG, PNG, WebP, ICO…), documents Word, Excel, PowerPoint et OpenDocument (avec LibreOffice, installé dans Moby), sous-titres, polices, modèles 3D, image → SVG pour la découpe. |
+| **Vidéo** | Upscaling IA jusqu'en 4K (Real-ESRGAN, SeedVR2) avec aperçu avant/après, couper et assembler, compresser à une taille précise, sous-titres (intégrés ou incrustés), transcription automatique avec éditeur (Windows et Mac), traduction des sous-titres dans 18 langues sans Internet, recadrage vertical qui suit le visage, 60 images/s, stabilisation, enregistrement de l'écran. |
 | **Audio** | Séparer la voix et la musique, débruiter, normaliser le volume (YouTube, podcast, télé), couper les silences, BPM et tonalité, tags et pochette. |
-| **Image** | Détourage au cheveu près, photo produit, gomme magique, agrandissement IA, compression, traitement par lots avec filigrane, texte d'une image (OCR), suppression des infos cachées (GPS). |
-| **Documents et PDF** | Fusionner, diviser, garder ou tourner des pages, compresser, protéger par mot de passe, lire un scan. |
+| **Image** | Détourage au cheveu près, photo produit, gomme magique, agrandissement IA, restauration des visages flous ou anciens, compression, traitement par lots avec filigrane, texte d'une image (OCR), suppression des infos cachées (GPS). |
+| **Documents et PDF** | Fusionner, diviser, garder ou tourner des pages, compresser, protéger par mot de passe, lire un scan, PDF vers Word, Word / Excel / PowerPoint vers PDF. |
 | **Fichiers** | Archives ZIP et 7z avec mot de passe, polices, doublons, renommage en lot, rangement automatique d'un dossier, empreintes SHA-256. |
 | **3D** | Convertir (STL, 3MF, OBJ, PLY, GLB), réparer, simplifier, mesurer (dimensions, poids, longueur de filament). |
-| **Utilitaires** | QR codes, capture d'écran avec floutage automatique des infos sensibles, pipette (HEX, RGB, HSL, CMJN), dossiers surveillés, veille ou arrêt du PC à la fin des tâches. |
+| **Utilitaires** | Recettes (plusieurs outils enchaînés en un clic, par exemple débruiter → couper les silences → normaliser), QR codes, capture d'écran avec floutage automatique des infos sensibles, pipette (HEX, RGB, HSL, CMJN), dossiers surveillés, veille ou arrêt du PC à la fin des tâches. |
 
 ## Des tâches qu'on garde en main
 
@@ -86,4 +86,4 @@ Publier une version : changer `APP_VERSION` dans `outils.py`, puis pousser un ta
 
 ---
 
-Police Inter (SIL Open Font License). Moteurs et modèles tiers : FFmpeg, yt-dlp, Real-ESRGAN, SeedVR2, whisper.cpp, BiRefNet, LaMa, MDX-Net, RNNoise, RIFE, YuNet — chacun sous sa propre licence.
+Police Inter (SIL Open Font License). Moteurs et modèles tiers : FFmpeg, yt-dlp, Real-ESRGAN, SeedVR2, whisper.cpp, BiRefNet, LaMa, MDX-Net, RNNoise, RIFE, YuNet, GFPGAN, NLLB-200 (usage non commercial), LibreOffice — chacun sous sa propre licence.
