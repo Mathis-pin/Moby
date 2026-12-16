@@ -992,7 +992,8 @@ PAGES.settings = (root) => {
     const u = st.app_update;
     appUpd.textContent = ({checking: "Recherche d'une nouvelle version…", uptodate: "Tu as la dernière version.",
       available: `Version ${u.latest} disponible.`, downloading: `Téléchargement de la version ${u.latest}…`,
-      ready: `Version ${u.latest} prête : redémarre pour l'installer.`, error: u.error})[u.state] || "";
+      ready: `Version ${u.latest} prête : redémarre pour l'installer.`, error: u.error,
+      store: `Version ${u.current} — les mises à jour arrivent par le Microsoft Store.`})[u.state] || "";
     last.textContent = BOOT.settings.last_update_check ? "Dernière vérification : " + BOOT.settings.last_update_check : "";
     if (rev !== -1 && rev !== st.update_rev) loadLog();
     rev = st.update_rev;

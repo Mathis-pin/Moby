@@ -251,6 +251,8 @@ def installed_exe():
 
 
 def is_installed_copy():
+    if O.IS_STORE:
+        return True
     d = install_dir()
     return bool(IS_WIN and d and os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))) == os.path.normcase(d))
 
@@ -277,6 +279,9 @@ class AppUpdater:
         return bool(getattr(sys, "frozen", False))
 
     def check(self, manual=False):
+        if O.IS_STORE:              # version Microsoft Store : le Store installe lui-même les mises à jour
+            self.state = "store"
+            return
         if self.state in ("checking", "downloading"):
             return
         self.state, self.error = "checking", ""
@@ -303,7 +308,7 @@ class AppUpdater:
             log_error(f"maj Moby: {e}")
 
     def install(self):
-        if self.state != "available" or not self.frozen():
+        if O.IS_STORE or self.state != "available" or not self.frozen():
             return False
         threading.Thread(target=self._download, daemon=True).start()
         return True
@@ -374,7 +379,7 @@ class AppUpdater:
         return {"state": self.state, "latest": self.latest, "current": APP_VERSION, "notes": self.notes,
                 "installed": is_installed_copy() if IS_WIN else True,
                 "progress": round(self.progress, 1), "error": self.error, "frozen": self.frozen(),
-                "size": human_size(self.size) if self.size else ""}
+                "size": human_size(self.size) if self.size else "", "store": O.IS_STORE}
 
 
 # --------------------------------------------------------------------------
@@ -2363,7 +2368,7 @@ def main():
     if "--selftest" in sys.argv:
         return selftest()
     frozen = getattr(sys, "frozen", False)
-    if frozen and IS_WIN and not is_installed_copy() and installed_exe():
+    if frozen and IS_WIN and not O.IS_STORE and not is_installed_copy() and installed_exe():
         # un exe retéléchargé ou copié ailleurs : on ouvre la copie installée (elle se met à jour toute seule)
         subprocess.Popen([installed_exe()], close_fds=True, creationflags=0x00000008)
         return
@@ -2407,6 +2412,8 @@ def selftest():
         html = build_html()
         res["page_ko"] = len(html) // 1024
         res["api"] = len(API)
+        res["store"] = O.IS_STORE
+        res["data"] = O.DATA_DIR
         import webview  # noqa: F401
         res["pywebview"] = True
         mods = {}

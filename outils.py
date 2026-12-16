@@ -40,7 +40,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -48,6 +48,37 @@ APP_VERSION = "1.4.0"
 IS_WIN = os.name == "nt"
 IS_MAC = sys.platform == "darwin"
 EXE = ".exe" if IS_WIN else ""
+
+
+def _in_store_package():
+    """Vrai quand Moby tourne en version Microsoft Store (paquet MSIX) : c'est alors le Store qui gère les mises à jour."""
+    if not IS_WIN:
+        return False
+    try:
+        import ctypes
+        n = ctypes.c_uint32(0)
+        # 15700 = APPMODEL_ERROR_NO_PACKAGE ; 122 = tampon trop petit, donc il y a bien un paquet
+        return ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(n), None) == 122
+    except Exception:
+        return False
+
+
+IS_STORE = _in_store_package()
+
+
+def _store_data_dir():
+    """Dossier de données propre au paquet Store (…\\Packages\\<famille>\\LocalCache\\Moby).
+    On l'utilise directement : l'Explorateur et les autres programmes le voient tel quel, sans la redirection
+    que Windows applique aux applis empaquetées qui écrivent dans %LOCALAPPDATA%."""
+    try:
+        import ctypes
+        n = ctypes.c_uint32(256)
+        buf = ctypes.create_unicode_buffer(256)
+        if ctypes.windll.kernel32.GetCurrentPackageFamilyName(ctypes.byref(n), buf) == 0 and buf.value:
+            return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Packages", buf.value, "LocalCache", "Moby")
+    except Exception:
+        pass
+    return ""
 
 if getattr(sys, "frozen", False):
     ROOT_DIR = os.path.dirname(sys.executable)
@@ -62,6 +93,9 @@ else:
 # ailleurs, il retrouve les mêmes réglages, outils et modèles (rien n'est installé en double).
 if IS_MAC and getattr(sys, "frozen", False):
     DATA_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Moby")
+    DOWNLOAD_DEFAULT = os.path.join(os.path.expanduser("~"), "Downloads", "Moby")
+elif IS_STORE and _store_data_dir():
+    DATA_DIR = _store_data_dir()                          # version Microsoft Store
     DOWNLOAD_DEFAULT = os.path.join(os.path.expanduser("~"), "Downloads", "Moby")
 elif IS_WIN and getattr(sys, "frozen", False):
     DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Moby")
