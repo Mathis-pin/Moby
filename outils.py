@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.6.7"
+APP_VERSION = "1.6.8"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -1262,6 +1262,8 @@ DEFAULTS = {
     "up_fx": dict(FX_DEFAULT),
     "up_clean": "Aucun",
     "up_quality": "high",
+    "theme": "auto",
+    "watch": [],
     "comfy_python": "",
     "comfy_main": "",
     "comfy_base": "",

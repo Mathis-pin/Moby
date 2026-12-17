@@ -638,15 +638,16 @@ PAGES.convert = (root) => {
     for (const k of keys) {
       const f = BOOT.conv_formats[k];
       const t = el("button", {class: "ftile", type: "button"}, el("b", {text: f.ext.replace(".", "").toUpperCase()}), el("span", {text: f.label.replace(/^[A-Za-z0-9]+\s*·\s*/, "").replace(/^(MP3|OPUS|JPG|BMP|WebP)$/i, "")}));
-      t.addEventListener("click", () => { o.fmt = k; mark(); });
+      t.addEventListener("click", () => { o.fmt = k; mark(); remember(); });
       tileMap[k] = t; box.appendChild(t);
     }
     tiles.appendChild(el("div", {class: "col", style: "gap:8px"}, el("div", {class: "gtitle"}, el("i", {style: "background:" + color}), g), box));
   }
+  const remember = () => { call("convert_remember", o); Object.assign(BOOT.settings, {conv_fmt: o.fmt, conv_quality: o.quality, conv_size: o.size, conv_pdf_one: o.pdf_one}); };
   const mark = () => { for (const [k, t] of Object.entries(tileMap)) t.classList.toggle("on", k === o.fmt); pdfT.classList.toggle("hidden", o.fmt !== "pdf"); };
-  const pdfT = toggle("Un seul PDF avec toutes les images", o.pdf_one, (v) => { o.pdf_one = v; });
-  const qual = seg(BOOT.conv_quality.map((q) => [q, q]), o.quality, (v) => { o.quality = v; });
-  const size = select(BOOT.conv_sizes.map((x) => [x, x]), o.size, (v) => { o.size = v; });
+  const pdfT = toggle("Un seul PDF avec toutes les images", o.pdf_one, (v) => { o.pdf_one = v; remember(); });
+  const qual = seg(BOOT.conv_quality.map((q) => [q, q]), o.quality, (v) => { o.quality = v; remember(); });
+  const size = select(BOOT.conv_sizes.map((x) => [x, x]), o.size, (v) => { o.size = v; remember(); });
   const dirTxt = el("span", {class: "muted small", text: s.conv_dir || "À côté de chaque fichier d'origine"});
   const dirRow = el("div", {class: "row"}, dirTxt, el("div", {class: "spacer"}),
     btn("Choisir", {cls: "sm", icon: "folder"}, async () => { const d = await call("convert_choose_dir"); BOOT.settings.conv_dir = d; dirTxt.textContent = d || "À côté de chaque fichier d'origine"; }),
@@ -1136,8 +1137,11 @@ function fieldVisible(f, o) {
 PAGES.tool = (root, tid) => {
   const t = TOOL[tid];
   if (!t) return PAGES.home(root);
-  const S = SAVED["tool_" + tid] || (SAVED["tool_" + tid] = {files: [], opts: {}, job: null, sel: 0});
+  // derniers réglages utilisés (gardés par le moteur d'un lancement de Moby à l'autre)
+  const S = SAVED["tool_" + tid] || (SAVED["tool_" + tid] = {files: [], opts: Object.assign({}, (BOOT.tool_last || {})[tid] || {}), job: null, sel: 0});
   for (const f of t.fields) if (!(f.key in S.opts)) S.opts[f.key] = f.default;
+  let rememberT = null;
+  const remember = () => { clearTimeout(rememberT); rememberT = setTimeout(() => { call("tool_remember", tid, S.opts); if (BOOT.tool_last) BOOT.tool_last[tid] = Object.assign({}, S.opts); }, 800); };
   const dot = el("div", {class: "ticon", style: "background:" + famColor(t.family)}); dot.appendChild(icon(famIcon(t.family), 22));
   const back = btn(t.recipe ? "Recettes" : famName(t.family), {cls: "sm ghost", icon: "back"}, () => go(t.recipe ? "recipes" : "fam:" + t.family));
   root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
@@ -1219,7 +1223,7 @@ PAGES.tool = (root, tid) => {
     form.textContent = "";
     for (const f of t.fields) {
       if (!fieldVisible(f, S.opts)) continue;
-      const set = (v) => { S.opts[f.key] = v; if (t.fields.some((x) => x.show && f.key in x.show)) drawFields(); preview(); };
+      const set = (v) => { S.opts[f.key] = v; if (t.fields.some((x) => x.show && f.key in x.show)) drawFields(); preview(); remember(); };
       const v = S.opts[f.key];
       let c;
       if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
@@ -1227,11 +1231,11 @@ PAGES.tool = (root, tid) => {
       else if (f.type === "toggle") { form.appendChild(toggle(f.label, v, set)); continue; }
       else if (f.type === "number") {
         const inp = el("input", {class: "input", type: "number", min: f.min, max: f.max, step: f.step || 1, value: v, style: "width:140px"});
-        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; preview(); });
+        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; preview(); remember(); });
         c = el("div", {class: "row"}, inp, f.unit ? el("span", {class: "muted", text: f.unit}) : null);
       } else if (f.type === "color") {
         const inp = el("input", {type: "color", value: v, class: "colorin"});
-        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; });
+        inp.addEventListener("input", () => { S.opts[f.key] = inp.value; remember(); });
         c = el("div", {class: "row"}, inp, el("span", {class: "muted small", text: v}));
         inp.addEventListener("input", () => { c.lastChild.textContent = inp.value; });
       } else if (f.type === "file" || f.type === "dir") {
@@ -1240,10 +1244,10 @@ PAGES.tool = (root, tid) => {
           v ? btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => set("")) : null);
       } else if (f.type === "textarea") {
         c = el("textarea", {class: "input", rows: 3, placeholder: f.placeholder || "", style: "height:auto;padding:12px 14px;resize:vertical"});
-        c.value = v || ""; c.addEventListener("input", () => { S.opts[f.key] = c.value; });
+        c.value = v || ""; c.addEventListener("input", () => { S.opts[f.key] = c.value; remember(); });
       } else {
         c = el("input", {class: "input", type: f.type === "password" ? "password" : "text", placeholder: f.placeholder || "", value: v || "", autocomplete: "off"});
-        c.addEventListener("input", () => { S.opts[f.key] = c.value; preview(); });
+        c.addEventListener("input", () => { S.opts[f.key] = c.value; preview(); if (f.type !== "password") remember(); });
       }
       form.appendChild(field(f.label, c));
     }
@@ -1274,7 +1278,7 @@ PAGES.tool = (root, tid) => {
   if (needs) root.insertBefore(needs, root.children[1]);
   const hasOpts = t.fields.some((f) => !["file", "dir", "password"].includes(f.type));
   const toolPresets = hasOpts ? presetBar("tool:" + tid, () => Object.assign({}, S.opts), (o, n) => {
-    Object.assign(S.opts, o); drawFields(); preview(); toast(`Préréglage « ${n} » appliqué.`);
+    Object.assign(S.opts, o); drawFields(); preview(); remember(); toast(`Préréglage « ${n} » appliqué.`);
   }) : null;
   const right = el("div", {class: "card col", style: "gap:18px;align-self:start"},
     el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, el("h2", {text: "Réglages"}), el("div", {class: "spacer"}), toolPresets), form, note, prevBox,

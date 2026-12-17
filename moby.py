@@ -909,6 +909,7 @@ def boot():
         "tools": TL.public_specs(),
         "ia_needs": {k: True for k in IA.NEEDS},
         "theme": CORE.cfg.get("theme", "auto"),
+        "tool_last": {k: v for k, v in (read_json(TOOL_LAST_FILE, {}) or {}).items() if k in TL.TOOLS and isinstance(v, dict)},
     }
 
 
@@ -1361,6 +1362,18 @@ def convert_clear():
     return True
 
 
+def convert_remember(opts):
+    """Garde le format, la qualité et la taille choisis, même sans lancer de conversion."""
+    opts = opts if isinstance(opts, dict) else {}
+    c = CORE.cfg
+    c.update(conv_fmt=opts.get("fmt") if opts.get("fmt") in CONV_FORMATS else c.get("conv_fmt", "mp4"),
+             conv_quality=opts.get("quality") if opts.get("quality") in CONV_QUALITY else c.get("conv_quality", "Maximale"),
+             conv_size=opts.get("size") if opts.get("size") in CONV_SIZES else c.get("conv_size", "Taille d'origine"),
+             conv_pdf_one=bool(opts.get("pdf_one", True)))
+    c.save()
+    return True
+
+
 def convert_start(opts):
     opts = opts if isinstance(opts, dict) else {}
     fmt = opts.get("fmt") if opts.get("fmt") in CONV_FORMATS else "mp4"
@@ -1512,6 +1525,31 @@ _SCOPE_RE = re.compile(r"^(up|convert|tool:[a-z0-9_]{1,40})$")
 def _presets_all():
     d = read_json(PRESETS_FILE, {})
     return d if isinstance(d, dict) else {}
+
+
+TOOL_LAST_FILE = os.path.join(DEP_DIR, "outils_reglages.json")
+
+
+def _tool_keep(t, opts):
+    """Réglages d'un outil qu'on peut garder d'une fois sur l'autre (pas de chemins ni de mots de passe)."""
+    keys = {f["key"] for f in t["fields"] if f["type"] not in ("file", "dir", "password")}
+    return {k: v for k, v in (opts or {}).items() if k in keys}
+
+
+def tool_remember(tid, opts):
+    """Garde les derniers réglages de chaque outil : on les retrouve au prochain lancement de Moby."""
+    t = TL.TOOLS.get(tid) if isinstance(tid, str) else None
+    if not t or not isinstance(opts, dict) or t.get("recipe"):
+        return False
+    keep = _tool_keep(t, opts)
+    if len(json.dumps(keep)) > 20000:
+        return False
+    d = read_json(TOOL_LAST_FILE, {})
+    d = d if isinstance(d, dict) else {}
+    if d.get(tid) != keep:
+        d[tid] = keep
+        write_json(TOOL_LAST_FILE, d)
+    return True
 
 
 def preset_list(scope):
@@ -1980,6 +2018,10 @@ def tool_start(tid, paths, opts):
         files = files[:1]
     j = CORE.tools.add(TL.ToolJob(t["id"], files, o))
     CORE.save_tasks()
+    try:
+        tool_remember(t["id"], o)
+    except Exception as e:
+        log_error(f"réglages outil: {e}")
     return {"ok": True, "job": j.id}
 
 
@@ -2432,7 +2474,7 @@ def recipe_delete(rid):
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, js_error, upscale_probe, file_info, preset_list, preset_save, preset_delete, upscale_use_preset, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_remember, preset_list, preset_save, preset_delete, upscale_use_preset, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,
