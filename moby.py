@@ -28,6 +28,8 @@ import tools as TL
 import ia as IA
 import petits as PT
 import plus  # noqa: F401  (outils ajoutés : proxys, synchro son, palette, icônes, Wi-Fi)
+import pdf_plus  # noqa: F401  (outils PDF : préflight, imposition, comparaison, scan cherchable)
+import coffre  # noqa: F401  (coffre-fort de fichiers chiffré)
 
 TL.load_recipes()
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
@@ -110,14 +112,19 @@ CATALOG = [
         ("Lire un scan", "texte d'un PDF scanné (OCR)", "tool:ocr"),
         ("Protéger", "mot de passe, déverrouiller", "tool:pdf_protect"),
         ("PDF vers Word", "modifiable", "tool:pdf_word"),
-        ("Bureautique vers PDF", "Word, Excel, PowerPoint", "tool:office_pdf")]},
+        ("Bureautique vers PDF", "Word, Excel, PowerPoint", "tool:office_pdf"),
+        ("Contrôle avant impression", "couleurs, polices, résolution, fonds perdus", "tool:preflight"),
+        ("Imposition", "livret, planches, repères de coupe", "tool:impose"),
+        ("Comparer deux PDF", "différences surlignées (BAT)", "tool:pdf_compare"),
+        ("Scan → PDF cherchable", "texte reconnu par-dessus le scan", "tool:pdf_ocr")]},
     {"id": "files", "name": "Fichiers", "color": "#2eb87e", "tools": [
         ("Archives", "ZIP, 7z, créer, extraire, mot de passe", "tool:archive"),
         ("Polices", "aperçu, installer, alléger", "tool:fonts"),
         ("Doublons", "fichiers et photos en double", "tool:duplicates"),
         ("Rangement auto", "par type, par date, par extension", "tool:tidy"),
         ("Renommer en lot", "numéros, dates, modèles", "tool:rename"),
-        ("Vérifier un fichier", "empreinte SHA-256", "tool:hash")]},
+        ("Vérifier un fichier", "empreinte SHA-256", "tool:hash"),
+        ("Coffre-fort", "chiffrer fichiers et dossiers (mot de passe)", "tool:coffre")]},
     {"id": "3d", "name": "3D", "color": "#8b7cff", "tools": [
         ("Convertir", "STL, OBJ, 3MF, GLB", "tool:mesh_convert"),
         ("Réparer", "trous, faces inversées", "tool:mesh_repair"),
