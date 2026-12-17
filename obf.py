@@ -364,6 +364,8 @@ _SUPPORTED = (".lua", ".py", ".pyw", ".js", ".cjs")
       accept=("any",), per_file=False, multi=True, kind="optional", button="Protéger",
       fields=[F("strong", "Protection renforcée", "toggle", True),
               F("skip", "Laisser en clair", "text", _SKIP_DEFAULT, placeholder="config.lua, fxmanifest.lua, *.cfg"),
+              F("backup", "Sauvegarder mes originaux dans un coffre", "toggle", False),
+              F("bpass", "Mot de passe de la sauvegarde", "password", "", show={"backup": True}),
               F("_dir", "Enregistrer dans", "dir", "")],
       note="Langages : Lua (ressources FiveM…), Python, JavaScript. Les fichiers de config et fxmanifest.lua sont laissés "
            "en clair par défaut (sinon la ressource ne démarre pas) ; les autres fichiers (images, .exe…) sont juste "
@@ -435,7 +437,20 @@ def t_lua_obfuscate(ctx, files, o):
         done += 1
         ctx.check()
     ctx.add(out_root)
+    # sauvegarde facultative : les fichiers d'origine (lisibles) rangés dans un coffre protégé par mot de passe
+    backup_msg = ""
+    if o.get("backup"):
+        bpw = (o.get("bpass") or "").strip()
+        if len(bpw) < 4:
+            raise ToolError("Pour la sauvegarde, mets un mot de passe d'au moins 4 caractères (ou décoche la sauvegarde).")
+        import coffre
+        safe = os.path.join(out_root, stem + " - originaux.coffre")
+        ctx.step(99, "Sauvegarde des originaux…")
+        coffre.encrypt(files, safe, bpw, [])
+        coffre._verify(safe, bpw)
+        ctx.add(safe)
+        backup_msg = f" Tes originaux sont sauvegardés dans « {os.path.basename(safe)} » (ton mot de passe les rouvre)."
     langs = ", ".join(f"{n} {e.lstrip('.').upper()}" for e, n in sorted(by_lang.items()))
     ctx.say(f"{protected} fichier(s) protégé(s)" + (f" ({langs})" if langs else "") +
             (f", {clear} laissé(s) en clair" if clear else "") +
-            f", dans « {os.path.basename(out_root)} ». Teste avant de distribuer.")
+            f", dans « {os.path.basename(out_root)} ». Teste avant de distribuer." + backup_msg)

@@ -196,7 +196,7 @@ function go(page, sub) {
   else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils"};
+  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils", vault: "utils"};
   const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PFAM[page] || PAGE_FAM[page];
   setAccent(fam || "download");
   const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || PFAM[page]) ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
@@ -1732,6 +1732,192 @@ PAGES.capture = (root) => {
     cur = null; draw();
   });
   return {};
+};
+
+/* ---------------------------------------------------------------- mots de passe */
+PAGES.vault = (root) => {
+  setAccent("utils");
+  const dot = el("div", {class: "ticon", style: "background:" + famColor("utils")}); dot.appendChild(icon("library", 22));
+  root.appendChild(el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot,
+    el("div", null, el("h1", {text: "Mots de passe"}), el("p", {class: "sub", text: "Tous tes mots de passe dans un coffre chiffré, ouvert par un code principal."}))),
+    btn("Utilitaires", {cls: "sm ghost", icon: "back"}, () => go("fam:utils"))));
+  const body = el("div"); root.appendChild(body);
+  let mode = "?";
+
+  async function render() {
+    const st = await call("vault_status");
+    body.textContent = "";
+    if (!st) return;
+    if (!st.exists) { mode = "create"; return renderCreate(); }
+    if (st.locked) { mode = "locked"; return renderUnlock(); }
+    mode = "open"; return renderList();
+  }
+
+  // ---- premier lancement : créer le coffre
+  function renderCreate() {
+    const p1 = el("input", {class: "input", type: "password", placeholder: "Choisis ton code principal", autocomplete: "off"});
+    const p2 = el("input", {class: "input", type: "password", placeholder: "Encore une fois", autocomplete: "off"});
+    const msg = el("p", {class: "small", style: "margin:0;color:var(--bad)"});
+    const create = btn("Créer mon coffre", {cls: "primary", icon: "check"}, async () => {
+      if (p1.value.length < 6) { msg.textContent = "Au moins 6 caractères (une phrase, c'est l'idéal)."; return; }
+      if (p1.value !== p2.value) { msg.textContent = "Les deux codes ne sont pas identiques."; return; }
+      const r = await call("vault_create", p1.value);
+      if (r && r.ok) { toast("Coffre créé. Note bien ton code principal !"); render(); }
+      else msg.textContent = (r && r.error) || "Impossible de créer le coffre.";
+    });
+    p2.addEventListener("keydown", (e) => { if (e.key === "Enter") create.click(); });
+    body.appendChild(el("div", {class: "card col", style: "gap:14px;max-width:480px"},
+      el("h2", {text: "Crée ton coffre"}),
+      el("p", {class: "muted", style: "margin:0", text: "Le code principal ouvre tous tes mots de passe. Il n'est enregistré nulle part : si tu l'oublies, le coffre est définitivement illisible. Choisis-en un solide et retiens-le bien."}),
+      field("Code principal", p1), field("Confirmer", p2), msg, el("div", {class: "row"}, create)));
+  }
+
+  // ---- coffre fermé : saisir le code
+  function renderUnlock() {
+    const pw = el("input", {class: "input", type: "password", placeholder: "Ton code principal", autocomplete: "off", style: "max-width:320px"});
+    const msg = el("p", {class: "small", style: "margin:0;color:var(--bad)"});
+    const openB = btn("Ouvrir", {cls: "primary", icon: "check"}, async () => {
+      openB.disabled = true; const r = await call("vault_unlock", pw.value); openB.disabled = false;
+      if (r && r.ok) render(); else { msg.textContent = (r && r.error) || "Code incorrect."; pw.select(); }
+    });
+    pw.addEventListener("keydown", (e) => { if (e.key === "Enter") openB.click(); });
+    body.appendChild(el("div", {class: "card col", style: "gap:14px;max-width:460px"},
+      el("div", {class: "row", style: "gap:10px"}, icon("library", 22), el("h2", {text: "Coffre verrouillé"})),
+      field("Code principal", pw), msg, el("div", {class: "row"}, openB)));
+    setTimeout(() => pw.focus(), 50);
+  }
+
+  // ---- coffre ouvert : liste + recherche
+  function renderList() {
+    const search = el("input", {class: "input", placeholder: "Rechercher…", style: "max-width:260px"});
+    const listBox = el("div", {class: "pw-list"});
+    const addB = btn("Ajouter", {cls: "primary sm", icon: "plus"}, () => openEntry(null));
+    const lockB = btn("Verrouiller", {cls: "sm", icon: "stopped"}, async () => { await call("vault_lock"); render(); });
+    const moreB = btn("", {cls: "sm iconbtn ghost", icon: "chip", title: "Importer, changer le code"}, (e) => openMenu(e));
+    async function load() {
+      const r = await call("vault_list", search.value);
+      listBox.textContent = "";
+      const items = (r && r.entries) || [];
+      if (!items.length) { listBox.appendChild(el("div", {class: "empty", text: search.value ? "Aucun résultat." : "Aucun mot de passe. Clique sur « Ajouter »."})); return; }
+      for (const e of items) listBox.appendChild(rowFor(e, load));
+    }
+    let t = null; search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 150); });
+    body.appendChild(el("div", {class: "col", style: "gap:16px"},
+      el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, search, el("div", {class: "spacer"}), moreB, lockB, addB),
+      el("div", {class: "card", style: "padding:8px"}, listBox)));
+    load();
+    body._reload = load;
+  }
+
+  function rowFor(e, reload) {
+    const ic = el("div", {class: "pw-ic"}, (e.title || "?").trim().charAt(0).toUpperCase());
+    const sub = [e.username, e.url].filter(Boolean).join("  ·  ");
+    const copyPw = btn("", {cls: "sm iconbtn ghost", icon: "copy", title: "Copier le mot de passe"}, async (ev) => {
+      ev.stopPropagation();
+      if (await call("vault_copy", e.id)) toast("Mot de passe copié — effacé du presse-papiers dans 30 s.");
+      else toast("Copie impossible.", true);
+    });
+    const row = el("div", {class: "pw-row"}, ic,
+      el("div", {class: "grow", style: "min-width:0"}, el("b", {text: e.title}), el("span", {class: "muted small", text: sub, style: "display:block;overflow:hidden;text-overflow:ellipsis"})),
+      copyPw);
+    row.addEventListener("click", () => openEntry(e.id));
+    return row;
+  }
+
+  // ---- fiche : ajouter / modifier
+  async function openEntry(id) {
+    const e = id ? (await call("vault_get", id)) || {} : {};
+    const title = el("input", {class: "input", value: e.title || "", placeholder: "ex. Gmail, volyma.fr"});
+    const user = el("input", {class: "input", value: e.username || "", placeholder: "identifiant ou e-mail", autocomplete: "off"});
+    const pass = el("input", {class: "input", type: "password", value: e.password || "", autocomplete: "off"});
+    const url = el("input", {class: "input", value: e.url || "", placeholder: "https://…"});
+    const notes = el("textarea", {class: "input", rows: 3, style: "height:auto;padding:12px 14px;resize:vertical"}); notes.value = e.notes || "";
+    const meter = el("div", {class: "pw-meter"}); const meterFill = el("i"); meter.appendChild(meterFill);
+    const showB = btn("", {cls: "sm iconbtn ghost", icon: "eye", title: "Afficher"}, () => { pass.type = pass.type === "password" ? "text" : "password"; });
+    const genB = btn("Générer", {cls: "sm", icon: "spark"}, () => openGen((v) => { pass.value = v; pass.type = "text"; updMeter(); }));
+    async function updMeter() {
+      const s = await call("vault_strength", pass.value);
+      meterFill.style.width = ((s || 0) * 25) + "%";
+      meterFill.style.background = ["#e5484d", "#f5a524", "#f5a524", "#3fb950", "#2ea043"][s || 0];
+    }
+    pass.addEventListener("input", updMeter); updMeter();
+    const err = el("p", {class: "small", style: "margin:0;color:var(--bad)"});
+    const saveB = btn("Enregistrer", {cls: "primary", icon: "check"}, async () => {
+      const r = await call("vault_save", {id: id || "", title: title.value, username: user.value, password: pass.value, url: url.value, notes: notes.value});
+      if (r && r.ok) { toast("Enregistré."); render(); }
+      else err.textContent = (r && r.error) || "Impossible d'enregistrer.";
+    });
+    const cancelB = btn("Retour", {cls: "sm ghost", icon: "back"}, render);
+    const delB = id ? btn("Supprimer", {cls: "sm danger", icon: "trash"}, async () => {
+      if (!confirmBox(`Supprimer « ${e.title} » ? C'est définitif.`)) return;
+      await call("vault_delete", id); toast("Supprimé."); render();
+    }) : null;
+    body.textContent = "";
+    body.appendChild(el("div", {class: "card col", style: "gap:14px;max-width:560px"},
+      el("div", {class: "row"}, el("h2", {text: id ? "Modifier" : "Nouvelle entrée"}), el("div", {class: "spacer"}), cancelB),
+      field("Nom", title), field("Identifiant", user),
+      field("Mot de passe", el("div", {class: "col", style: "gap:8px"}, el("div", {class: "row", style: "gap:6px"}, pass, showB, genB), meter)),
+      field("Site (facultatif)", url), field("Notes (facultatif)", notes),
+      err, el("div", {class: "row"}, saveB, delB)));
+    setTimeout(() => title.focus(), 50);
+  }
+
+  // ---- générateur
+  function openGen(onpick) {
+    const len = el("input", {type: "range", min: "8", max: "40", value: "20", class: "pw-range"});
+    const lenV = el("b", {text: "20"});
+    const up = el("input", {type: "checkbox", checked: true}), dg = el("input", {type: "checkbox", checked: true}), sy = el("input", {type: "checkbox", checked: true});
+    const out = el("input", {class: "input", readonly: true, style: "font-family:monospace"});
+    async function gen() { out.value = await call("vault_generate", Number(len.value), up.checked, dg.checked, sy.checked); }
+    len.addEventListener("input", () => { lenV.textContent = len.value; gen(); });
+    for (const c of [up, dg, sy]) c.addEventListener("change", gen);
+    const ck = (box, lab) => el("label", {class: "pw-ck"}, box, el("span", {text: lab}));
+    const useB = btn("Utiliser", {cls: "primary", icon: "check"}, () => { onpick(out.value); ov.remove(); });
+    const card = el("div", {class: "card col", style: "gap:14px;max-width:460px;margin:60px auto", onclick: (e) => e.stopPropagation()},
+      el("h2", {text: "Générer un mot de passe"}), out,
+      el("div", {class: "row", style: "gap:10px"}, el("span", {class: "muted small", text: "Longueur"}), len, lenV),
+      el("div", {class: "row", style: "gap:16px;flex-wrap:wrap"}, ck(up, "MAJUSCULES"), ck(dg, "chiffres"), ck(sy, "symboles")),
+      el("div", {class: "row"}, useB, btn("Annuler", {cls: "ghost"}, () => ov.remove())));
+    const ov = el("div", {class: "pw-ov", onclick: () => ov.remove()}, card);
+    document.body.appendChild(ov); gen();
+  }
+
+  // ---- menu : importer, changer le code
+  function openMenu() {
+    const importB = btn("Importer (Firefox, Chrome…)", {cls: "", icon: "download"}, async () => {
+      ov.remove();
+      const p = await call("vault_pick_import"); if (!p) return;
+      const r = await call("vault_import", p);
+      if (r && r.ok) { toast(`${r.added} mot(s) de passe importé(s).`); render(); }
+      else toast((r && r.error) || "Import impossible.", true);
+    });
+    const changeB = btn("Changer le code principal", {cls: "", icon: "chip"}, () => { ov.remove(); openChange(); });
+    const card = el("div", {class: "card col", style: "gap:10px;max-width:420px;margin:80px auto", onclick: (e) => e.stopPropagation()},
+      el("h2", {text: "Options du coffre"}),
+      el("p", {class: "muted small", style: "margin:0", text: "Importe un export CSV de ton navigateur (Firefox : Paramètres → Mots de passe → Exporter)."}),
+      importB, changeB, el("div", {class: "row"}, btn("Fermer", {cls: "ghost"}, () => ov.remove())));
+    const ov = el("div", {class: "pw-ov", onclick: () => ov.remove()}, card);
+    document.body.appendChild(ov);
+  }
+
+  function openChange() {
+    const o1 = el("input", {class: "input", type: "password", placeholder: "Code actuel", autocomplete: "off"});
+    const n1 = el("input", {class: "input", type: "password", placeholder: "Nouveau code", autocomplete: "off"});
+    const err = el("p", {class: "small", style: "margin:0;color:var(--bad)"});
+    const okB = btn("Changer", {cls: "primary", icon: "check"}, async () => {
+      const r = await call("vault_change", o1.value, n1.value);
+      if (r && r.ok) { toast("Code principal changé."); ov.remove(); }
+      else err.textContent = (r && r.error) || "Impossible.";
+    });
+    const card = el("div", {class: "card col", style: "gap:12px;max-width:420px;margin:80px auto", onclick: (e) => e.stopPropagation()},
+      el("h2", {text: "Changer le code principal"}), field("Code actuel", o1), field("Nouveau code", n1), err,
+      el("div", {class: "row"}, okB, btn("Annuler", {cls: "ghost"}, () => ov.remove())));
+    const ov = el("div", {class: "pw-ov", onclick: () => ov.remove()}, card);
+    document.body.appendChild(ov);
+  }
+
+  render();
+  return {update: (s) => { if (mode === "open" && s.vault && s.vault.locked) render(); }};
 };
 
 /* ---------------------------------------------------------------- pipette */

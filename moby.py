@@ -134,6 +134,7 @@ CATALOG = [
         ("Mesures", "volume, poids, filament", "tool:mesh_measure")]},
     {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
         ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
+        ("Mots de passe", "coffre à mots de passe (code principal)", "vault"),
         ("Mots de passe Wi-Fi", "ceux enregistrés sur ce PC", "tool:wifi_keys"),
         ("Capture d'écran", "annotations, flou automatique", "capture"),
         ("Pipette", "une couleur n'importe où à l'écran", "picker"),
@@ -931,6 +932,10 @@ def boot():
 
 def state():
     """Instantané léger, demandé toutes les ~0,7 s par la page."""
+    try:
+        vault.auto_lock_check()        # reverrouille le coffre à mots de passe après un moment d'inactivité
+    except Exception:
+        pass
     items, speed = CORE.tasks()
     running = sum(1 for t in items if t["state"] == "running")
     waiting = sum(1 for t in items if t["state"] == "queued")
@@ -963,6 +968,7 @@ def state():
         "machine": CORE.res.machine() if CORE.res.data else {},
         "installer": {"running": CORE.installer.running, "progress": round(CORE.installer.progress, 1),
                       "status": CORE.installer.status, "error": CORE.installer.error, "done": CORE.installer.done},
+        "vault": {"exists": vault.exists(), "locked": vault.locked()},
     }
 
 
@@ -1612,6 +1618,135 @@ def upscale_use_preset(opts):
     """Applique un préréglage d'upscaling : il devient le réglage courant de la page."""
     _up_opts(opts if isinstance(opts, dict) else {})
     return True
+
+
+# ---- gestionnaire de mots de passe (voir vault.py)
+import vault  # noqa: E402
+
+_CLIP_CLEAR = {"val": None}
+
+
+def vault_status():
+    return {"exists": vault.exists(), "locked": vault.locked(), "count": vault.count()}
+
+
+def vault_create(master):
+    if vault.exists():
+        return {"ok": False, "error": "Un coffre existe déjà."}
+    if len((master or "").strip()) < 6:
+        return {"ok": False, "error": "Choisis un code principal d'au moins 6 caractères (une phrase, c'est l'idéal)."}
+    vault.create(master)
+    return {"ok": True}
+
+
+def vault_unlock(master):
+    try:
+        ok = vault.unlock(master or "")
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": ok, "error": "" if ok else "Code principal incorrect."}
+
+
+def vault_lock():
+    vault.lock()
+    return True
+
+
+def vault_list(query=""):
+    try:
+        return {"ok": True, "entries": vault.list_entries(_txt(query, 200))}
+    except Exception:
+        return {"ok": False, "entries": []}       # verrouillé
+
+
+def vault_get(eid):
+    try:
+        return vault.get_entry(_txt(eid, 40))
+    except Exception:
+        return None
+
+
+def vault_save(entry):
+    try:
+        if not isinstance(entry, dict):
+            return {"ok": False, "error": "entrée invalide"}
+        eid = vault.save_entry(entry)
+        return {"ok": True, "id": eid}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def vault_delete(eid):
+    try:
+        vault.delete_entry(_txt(eid, 40))
+        return True
+    except Exception:
+        return False
+
+
+def vault_change(old, new):
+    try:
+        if vault.change_master(old or "", new or ""):
+            return {"ok": True}
+        return {"ok": False, "error": "Ancien code incorrect."}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+
+
+def vault_generate(length=20, upper=True, digits=True, symbols=True):
+    try:
+        return vault.generate(int(length), bool(upper), bool(digits), bool(symbols))
+    except Exception:
+        return vault.generate()
+
+
+def vault_strength(pw):
+    return vault.strength(_txt(pw, 500))
+
+
+def vault_copy(eid):
+    """Copie le mot de passe d'une entrée, et l'efface du presse-papiers au bout de 30 s (s'il n'a pas changé)."""
+    e = None
+    try:
+        e = vault.get_entry(_txt(eid, 40))
+    except Exception:
+        return False
+    if not e:
+        return False
+    pw = e.get("password", "")
+    if not clipboard_set(pw):
+        return False
+    _CLIP_CLEAR["val"] = pw
+
+    def clear():
+        try:
+            if _CLIP_CLEAR["val"] == pw and clipboard_get() == pw:
+                clipboard_set("")
+                _CLIP_CLEAR["val"] = None
+        except Exception:
+            pass
+    threading.Timer(30.0, clear).start()
+    return True
+
+
+def vault_pick_import():
+    paths = _dialog_open(False, ("Export de mots de passe (*.csv)", "Tous les fichiers (*.*)"))
+    return paths[0] if paths else ""
+
+
+def vault_import(path):
+    try:
+        p = _txt(path, 2000)
+        if not os.path.isfile(p):
+            return {"ok": False, "error": "Fichier introuvable."}
+        n = vault.import_csv(p)
+        return {"ok": True, "added": n}
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
 
 
 def file_info(paths):
@@ -2490,7 +2625,9 @@ def recipe_delete(rid):
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_remember, preset_list, preset_save, preset_delete, upscale_use_preset, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_remember, preset_list, preset_save, preset_delete, upscale_use_preset,
+       vault_status, vault_create, vault_unlock, vault_lock, vault_list, vault_get, vault_save, vault_delete, vault_change, vault_generate, vault_strength, vault_copy, vault_pick_import, vault_import,
+       task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,

@@ -392,3 +392,15 @@ body.dragging #page::after{content:"Dépose pour ajouter";position:fixed;inset:0
 .select.sm,.input.sm{height:36px;border-radius:10px;font-size:13px}
 .select.sm{background-position:calc(100% - 18px) 15px,calc(100% - 13px) 15px;max-width:220px}
 .preset .select:disabled{opacity:.6}
+
+/* ---- gestionnaire de mots de passe */
+.pw-list{display:flex;flex-direction:column}
+.pw-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;cursor:pointer}
+.pw-row:hover{background:var(--soft2)}
+.pw-ic{width:38px;height:38px;flex:none;border-radius:10px;background:var(--accent);color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;font-size:17px}
+.pw-meter{height:6px;border-radius:999px;background:var(--track);overflow:hidden}
+.pw-meter i{display:block;height:100%;width:0;background:#e5484d;transition:width .2s,background .2s}
+.pw-ov{position:fixed;inset:0;background:rgba(10,8,25,.55);z-index:60;overflow:auto}
+.pw-range{flex:1;accent-color:var(--accent)}
+.pw-ck{display:inline-flex;align-items:center;gap:7px;font-weight:600;cursor:pointer}
+.pw-ck input{width:17px;height:17px;accent-color:var(--accent)}
