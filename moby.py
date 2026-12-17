@@ -27,6 +27,7 @@ import outils as O
 import tools as TL
 import ia as IA
 import petits as PT
+import plus  # noqa: F401  (outils ajoutés : proxys, synchro son, palette, icônes, Wi-Fi)
 
 TL.load_recipes()
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
@@ -78,6 +79,9 @@ CATALOG = [
         ("Extraire des images", "miniatures, photos d'une vidéo", "tool:video_frames"),
         ("Recadrage vertical", "suit le visage, pour TikTok", "tool:vertical"),
         ("Fluidifier en 60 i/s", "interpolation IA (RIFE)", "tool:interpolate"),
+        ("Ralenti IA", "×2, ×4, ×8, fluide", "tool:slowmo"),
+        ("Synchro son et image", "cale le son de l'enregistreur", "tool:av_sync"),
+        ("Proxys de montage", "monter en 4K sans ramer", "tool:proxy"),
         ("Stabiliser", "vidéo tremblée", "tool:stabilize"),
         ("Enregistrer l'écran", "avec ou sans micro", "record")]},
     {"id": "audio", "name": "Audio", "color": "#ff5c7a", "tools": [
@@ -97,7 +101,9 @@ CATALOG = [
         ("Compression", "même rendu, bien plus léger", "tool:image_compress"),
         ("Texte d'une image", "OCR : copier le texte", "tool:ocr"),
         ("Traitement par lots", "redimensionner, renommer, filigrane", "tool:image_batch"),
-        ("Métadonnées", "voir, supprimer le GPS", "tool:image_meta")]},
+        ("Métadonnées", "voir, supprimer le GPS", "tool:image_meta"),
+        ("Palette de couleurs", "HEX, RVB, nuancier Adobe", "tool:palette"),
+        ("Pack d'icônes", "Windows, Mac, web, iPhone, Android", "tool:icons")]},
     {"id": "pdf", "name": "Documents et PDF", "color": "#f5a524", "tools": [
         ("Fusionner et diviser", "assembler, séparer, tourner", "tool:pdf_pages"),
         ("Compresser un PDF", "pour l'envoyer par mail", "tool:pdf_compress"),
@@ -119,6 +125,7 @@ CATALOG = [
         ("Mesures", "volume, poids, filament", "tool:mesh_measure")]},
     {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
         ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
+        ("Mots de passe Wi-Fi", "ceux enregistrés sur ce PC", "tool:wifi_keys"),
         ("Capture d'écran", "annotations, flou automatique", "capture"),
         ("Pipette", "une couleur n'importe où à l'écran", "picker"),
         ("Recettes", "enchaîner plusieurs outils", "recipes"),

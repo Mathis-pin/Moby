@@ -782,6 +782,80 @@ def t_interpolate(ctx, f, o):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+@tool("slowmo", "Ralenti IA", "video", "Ralenti fluide ×2, ×4 ou ×8 : l'IA (RIFE) invente les images entre les vraies.",
+      accept=("video",),
+      fields=[F("factor", "Ralentir", "seg", "4", options=[["2", "× 2"], ["4", "× 4"], ["8", "× 8"]]),
+              F("audio", "Son", "seg", "none", options=[["none", "Sans son"], ["slow", "Son ralenti (même hauteur)"],
+                                                        ["deep", "Son ralenti grave (effet cinéma)"]]),
+              F("start", "Début (facultatif)", "time", "", placeholder="0:00"),
+              F("end", "Fin (facultatif)", "time", "", placeholder="fin")],
+      note="Le mieux : une vidéo filmée à 50 ou 60 i/s, un mouvement net. Choisis un passage court : chaque seconde ralentie ×8 "
+           "en crée huit. Utilise beaucoup d'espace disque le temps du calcul.")
+def t_slowmo(ctx, f, o):
+    need("rife")
+    exe = path_of("rife")
+    d = T.probe(f)
+    v = next((s for s in d.get("streams", []) if s.get("codec_type") == "video"), None)
+    if not v:
+        raise ToolError("Pas d'image dans ce fichier.")
+    a_, _, b_ = (v.get("r_frame_rate") or "25/1").partition("/")
+    fps = float(a_) / float(b_ or 1)
+    total = float(d.get("format", {}).get("duration") or 0)
+    t0 = T.parse_time(o.get("start")) or 0.0
+    t1 = T.parse_time(o.get("end")) or total
+    if total and (t0 >= total or t1 <= t0):
+        raise ToolError("Le début et la fin ne vont pas : vérifie les temps.")
+    dur = max(0.04, t1 - t0)
+    k = int(o["factor"])
+    tmp = tempfile.mkdtemp(prefix="moby_rife_", dir=O.WORK_DIR if os.path.isdir(O.WORK_DIR) else None)
+    a, b = os.path.join(tmp, "in"), os.path.join(tmp, "out")
+    os.makedirs(a)
+    os.makedirs(b)
+    try:
+        ctx.ffmpeg(["-ss", f"{t0:.3f}", "-i", f, "-t", f"{dur:.3f}", "-fps_mode", "passthrough", os.path.join(a, "%08d.png")],
+                   dur, "Extraction des images…", (0, 12))
+        n_in = len(os.listdir(a))
+        if n_in < 2:
+            raise ToolError("Passage trop court.")
+        target = n_in * k
+        model = find(os.path.dirname(exe), "flownet.param")
+        mdir = os.path.dirname(model) if model else "rife-v4.6"
+        stop = [False]
+
+        def watch():
+            while not stop[0]:
+                n = len(os.listdir(b))
+                ctx.job.progress = 12 + 76 * n / max(1, target) / max(1, ctx.n) + 100 * ctx.i / max(1, ctx.n)
+                ctx.job.status = f"Images inventées : {n} / {target}"
+                time.sleep(1)
+        w = threading.Thread(target=watch, daemon=True)
+        w.start()
+        try:
+            rc, tail = ctx.proc([exe, "-i", a, "-o", b, "-m", mdir, "-n", str(target), "-f", "%08d.png"], cwd=os.path.dirname(exe))
+        finally:
+            stop[0] = True
+        if rc != 0 or not os.listdir(b):
+            raise ToolError("RIFE a échoué : " + (tail[-1] if tail else ""))
+        out = ctx.out(f, f"_ralenti_x{k}", ".mp4")
+        # même cadence que l'original : la vidéo dure k fois plus longtemps
+        args = ["-framerate", f"{fps:.6f}", "-i", os.path.join(b, "%08d.png")]
+        if o["audio"] != "none" and any(s.get("codec_type") == "audio" for s in d.get("streams", [])):
+            if o["audio"] == "slow":
+                af = ",".join(["atempo=0.5"] * {2: 1, 4: 2, 8: 3}[k])
+            else:       # plus grave et plus lent, comme une bande ralentie
+                af = f"asetrate=48000/{k},aresample=48000"
+            args += ["-ss", f"{t0:.3f}", "-t", f"{dur:.3f}", "-i", f, "-map", "0:v", "-map", "1:a", "-af", af,
+                     "-c:a", "aac", "-b:a", "256k"]
+        else:
+            args += ["-an"]
+        args += video_enc_args("h264", 0) + ["-movflags", "+faststart", out]
+        ctx.ffmpeg(args, dur * k, "Encodage…", (88, 100))
+        ctx.add(out)
+        ctx.say(f"{fmt_t(dur)} ralenti ×{k} → {fmt_t(dur * k)}.")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 @tool("stabilize", "Stabiliser", "video", "Corrige une vidéo tremblée filmée à la main.",
       accept=("video",),
       fields=[F("strength", "Force", "seg", "normal", options=[["light", "Légère"], ["normal", "Normale"], ["strong", "Forte"]]),
@@ -1233,7 +1307,7 @@ def t_sub_translate(ctx, f, o):
 
 NEEDS = {"transcribe": [["whisper"], ["whisper_turbo", "whisper_large"]], "remove_bg": [["birefnet", "birefnet_lite"]],
          "product_photo": [["birefnet", "birefnet_lite"]], "erase": [["lama"]], "separate": [["mdx_voc"]], "denoise": [["rnnoise"]],
-         "interpolate": [["rife"]], "vertical": [["yunet"]],
+         "interpolate": [["rife"]], "slowmo": [["rife"]], "vertical": [["yunet"]],
          "sub_translate": [["nllb", "nllb_big"]], "face_restore": [["yunet"], ["gfpgan"]],
          "doc_convert": [["libreoffice"]], "office_pdf": [["libreoffice"]], "pdf_word": [["libreoffice"]]}
 
