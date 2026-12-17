@@ -361,7 +361,7 @@ _SUPPORTED = (".lua", ".py", ".pyw", ".js", ".cjs")
 @tool("code_protect", "Protéger du code", "files",
       "Rend ton code source (Lua, Python, JavaScript) illisible et pénible à copier, tout en le laissant fonctionner. "
       "Pour vendre ou partager sans se faire voler le code.",
-      accept=("any",), per_file=False, multi=True, kind="optional", button="Protéger",
+      accept=("any",), per_file=False, multi=True, kind="files", button="Protéger",
       fields=[F("strong", "Protection renforcée", "toggle", True),
               F("skip", "Laisser en clair", "text", _SKIP_DEFAULT, placeholder="config.lua, fxmanifest.lua, *.cfg"),
               F("backup", "Sauvegarder mes originaux dans un coffre", "toggle", False),

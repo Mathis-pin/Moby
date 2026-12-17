@@ -249,7 +249,7 @@ def decrypt(in_path, out_dir, password, progress=None, cancel=None):
 # ==========================================================================
 @tool("coffre", "Coffre-fort", "files",
       "Chiffre des fichiers ou un dossier avec un mot de passe, en un seul fichier .coffre. Sans le mot de passe, illisible.",
-      accept=("any",), per_file=False, multi=True, kind="optional", button="Verrouiller",
+      accept=("any",), per_file=False, multi=True, kind="files", button="Verrouiller",
       fields=[F("mode", "Que faire ?", "seg", "lock", options=[["lock", "Verrouiller (chiffrer)"],
                                                                ["unlock", "Ouvrir un .coffre"]]),
               F("password", "Mot de passe", "password", "", placeholder="choisis un mot de passe solide"),
