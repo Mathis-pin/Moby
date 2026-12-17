@@ -289,9 +289,16 @@ html[data-theme=dark]{
 }
 html[data-theme=dark] .stat.dark{background:#241f5c}
 html[data-theme=dark] .seg button.on{box-shadow:none}
-html[data-theme=dark] .input,html[data-theme=dark] .select{background:var(--soft);border-color:var(--line);color:var(--text)}
+/* background-color (et pas background) : la forme raccourcie effaçait la taille de la petite flèche des listes,
+   qui remplissait alors toute la case en un grand triangle clair */
+html[data-theme=dark] .input,html[data-theme=dark] .select{background-color:var(--soft);border-color:var(--line);color:var(--text)}
 html[data-theme=dark] .select{background-image:linear-gradient(45deg,transparent 50%,#a8a4cf 50%),linear-gradient(135deg,#a8a4cf 50%,transparent 50%)}
-html[data-theme=dark] .hero .input,html[data-theme=dark] .hero .select{background:#fff;color:#15132b}
+html[data-theme=dark] .select option{background:var(--surface);color:var(--text)}
+html[data-theme=dark] .hero .input,html[data-theme=dark] .hero .select{background-color:#fff;color:#15132b}
+html[data-theme=dark] .hero .select{background-image:linear-gradient(45deg,transparent 50%,#8a86a6 50%),linear-gradient(135deg,#8a86a6 50%,transparent 50%)}
+html[data-theme=dark] .toggle input:not(:checked)+.sw{background:#3a3470}
+html[data-theme=dark] .toggle input:not(:checked)+.sw::after{background:#cfcaf0}
+html[data-theme=dark] .hero .toggle input:not(:checked)+.sw{background:rgba(0,0,0,.25)}
 html[data-theme=dark] .pv-view{background:#05040e}
 html[data-theme=dark] ::-webkit-scrollbar-thumb{background:#3a3480;background-clip:content-box}
 html[data-theme=dark] .ftile{border-color:var(--line)}
