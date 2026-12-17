@@ -1480,6 +1480,24 @@ def upscale_start(path, opts):
     return True
 
 
+_PROBE = {}
+
+
+def upscale_probe(path):
+    """Définition de la vidéo choisie, pour montrer la taille finale selon × 2, × 3 ou × 4."""
+    path = _txt(path, 2000)
+    if not _is_allowed(path) or not os.path.isfile(path):
+        return None
+    key = (os.path.normcase(path), os.path.getmtime(path))
+    if key not in _PROBE:
+        ff = ffmpeg_exe()
+        if not ff:
+            return None
+        dur, w, h, fps, _ = CORE.up._probe(ff, path)
+        _PROBE[key] = {"w": w, "h": h, "dur": dur} if w else None
+    return _PROBE[key]
+
+
 def upscale_result(action):
     r = CORE.up.result
     if r and os.path.exists(r):
@@ -1716,6 +1734,12 @@ def app_update_check():
 
 def app_update_install():
     return CORE.app_update.install()
+
+
+def js_error(msg):
+    """Erreur survenue dans la page : notée dans erreurs.log pour pouvoir la retrouver."""
+    O.log_error("page: " + str(msg)[:2000])
+    return True
 
 
 def app_update_restart():
@@ -2282,7 +2306,7 @@ def recipe_delete(rid):
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+API = [boot, state, js_error, upscale_probe, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,
@@ -2451,6 +2475,18 @@ def selftest():
     try:
         html = build_html()
         res["page_ko"] = len(html) // 1024
+        # ce que la page reçoit au démarrage doit passer en JSON (sinon la fenêtre reste vide)
+        global CORE
+        CORE = Core()
+        res["boot_ko"] = len(json.dumps(boot())) // 1024
+        res["state_ko"] = len(json.dumps(state())) // 1024
+        out = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--page-dir=")), "")
+        if out:
+            os.makedirs(out, exist_ok=True)
+            for name, data in (("page.html", html), ("boot.json", json.dumps(boot())), ("state.json", json.dumps(state())),
+                               ("api.json", json.dumps([f.__name__ for f in API]))):
+                with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+                    f.write(data)
         res["api"] = len(API)
         res["store"] = O.IS_STORE
         res["data"] = O.DATA_DIR

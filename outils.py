@@ -40,7 +40,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.6.3"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -3207,6 +3207,7 @@ class Upscaler:
                     else:
                         os.makedirs(WORK_DIR, exist_ok=True)
                         tmpdir = tempfile.mkdtemp(prefix="up_", dir=WORK_DIR)
+                        self.resume_dir = tmpdir     # c'est la tâche en cours : pas une tâche « mise de côté » de plus
                     tag = m["short"] + (f"-{mb['short']}" if mb else "")
                     out = state.get("out") or unique_path(f"{base}_upscale_x{factor}_{tag}{spec['ext']}")
                     state.update(path=path, opts=opts, out=out)

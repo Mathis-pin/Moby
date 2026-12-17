@@ -836,6 +836,27 @@ def _open_img(path):
     return im
 
 
+def res_text(w, h):
+    """Taille d'une photo : pixels et mégapixels (plus parlant que 1080p pour une image)."""
+    mp = w * h / 1e6
+    return f"{w} × {h} ({mp:.1f} Mpx)".replace(".", ",") if mp >= 0.1 else f"{w} × {h}"
+
+
+def size_rows(files, factor):
+    """Lignes « fichier · départ · final » pour les outils qui agrandissent une image."""
+    rows = []
+    for f in files[:200]:
+        try:
+            with Image.open(f) as im:
+                w, h = im.size
+                if im.getexif().get(0x0112) in (5, 6, 7, 8):      # photo tournée par l'appareil
+                    w, h = h, w
+            rows.append([os.path.basename(f), res_text(w, h), res_text(w * factor, h * factor) if factor > 1 else "inchangée"])
+        except Exception:
+            rows.append([os.path.basename(f), "illisible", "—"])
+    return {"head": ["Fichier", "Départ", "Final"], "rows": rows}
+
+
 @tool("image_compress", "Compression", "image", "Même rendu à l'œil, fichier bien plus léger (site web, mail).",
       accept=("image",),
       fields=[F("level", "Compression", "seg", "light", options=[["light", "Douce (invisible)"], ["strong", "Forte"]]),

@@ -594,7 +594,7 @@ def t_erase(ctx, f, o):
 
 
 @tool("upscale_image", "Agrandir", "image", "Agrandit une photo ×2 ou ×4 avec l'IA (Real-ESRGAN), sans flou.",
-      accept=("image",),
+      accept=("image",), preview=lambda files, o: T.size_rows(files, int(o.get("factor") or 4)),
       fields=[F("factor", "Agrandir", "seg", "4", options=[["2", "× 2"], ["4", "× 4"]]),
               F("model", "Type d'image", "seg", "real", options=[["real", "Photo"], ["anime", "Dessin, illustration"]])],
       note="Utilise le moteur Real-ESRGAN de la Bibliothèque.")
@@ -925,7 +925,7 @@ def restore_face(bgr, pts, strength):
 
 @tool("face_restore", "Restaurer les visages", "image",
       "Rend nets les visages flous, pixelisés ou abîmés (vieilles photos, captures, photos de groupe).",
-      accept=("image",),
+      accept=("image",), preview=lambda files, o: T.size_rows(files, 2 if o.get("upscale") else 1),
       fields=[F("strength", "Intensité", "seg", "natural", options=[["light", "Légère"], ["natural", "Naturelle"], ["max", "Maximale"]]),
               F("upscale", "Agrandir la photo ×2 d'abord", "toggle", False)],
       note="Seuls les visages sont refaits : le reste de la photo ne change pas. L'agrandissement ×2 utilise Real-ESRGAN s'il est installé.")

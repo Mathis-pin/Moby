@@ -693,6 +693,12 @@ PAGES.convert = (root) => {
 };
 
 /* ---- Upscaling */
+function resLabel(w, h) {
+  const s = Math.min(w, h);
+  const name = [[4320, "8K"], [3000, "6K"], [2700, "5K"], [2160, "4K"], [1440, "1440p"], [1080, "1080p"], [720, "720p"]].find(([l]) => s >= l);
+  return `${w} × ${h} (${name ? name[1] : s + "p"})`;
+}
+
 PAGES.upscale = (root) => {
   root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Upscaling IA"}),
     el("p", {class: "sub", text: "Agrandis une vidéo avec l'IA. Regarde d'abord l'aperçu sur 3 images, règle la finition, puis lance."}))));
@@ -713,8 +719,24 @@ PAGES.upscale = (root) => {
       row.addEventListener("click", () => { U.path = v.path; U.name = v.name; drawVids(); });
       vidList.appendChild(row);
     }
+    setTimeout(drawRes);
   }
   call("upscale_videos").then((r) => { vids = r || []; drawVids(); });
+
+  // définition de départ → définition finale, pour savoir ce que donne × 2, × 3 ou × 4
+  const resTxt = el("p", {class: "small", style: "margin:0"});
+  let probe = null, probed = "";
+  async function drawRes() {
+    if (U.path !== probed) {
+      probed = U.path; probe = null; resTxt.textContent = U.path ? "Lecture de la définition…" : "";
+      if (U.path) { const p = U.path, r = await call("upscale_probe", p); if (p !== U.path) return; probe = r; }
+    }
+    resTxt.textContent = "";
+    if (!probe || !S.factor) return;
+    const f = S.factor, W = Math.floor(probe.w * f / 2) * 2, H = Math.floor(probe.h * f / 2) * 2;
+    resTxt.append(el("span", {class: "muted", text: "Départ "}), el("b", {text: resLabel(probe.w, probe.h)}),
+      el("span", {class: "muted", text: "  →  Final "}), el("b", {text: resLabel(W, H)}));
+  }
   drawVids();
 
   const S = {};
@@ -750,10 +772,11 @@ PAGES.upscale = (root) => {
     if (!r) return;
     Object.assign(S, r);
     modeSeg.appendChild(seg(Object.entries(BOOT.up_modes).map(([k, v]) => [k, v.split(" (")[0]]), S.mode, (v) => { S.mode = v; drawModels(); }));
-    factorSeg.appendChild(seg([[2, "× 2"], [3, "× 3"], [4, "× 4"]], S.factor, (v) => { S.factor = Number(v); }));
+    factorSeg.appendChild(seg([[2, "× 2"], [3, "× 3"], [4, "× 4"]], S.factor, (v) => { S.factor = Number(v); drawRes(); }));
     qualSel.appendChild(select(Object.entries(BOOT.out_quality), S.quality, (v) => { S.quality = v; }));
     cleanSel.appendChild(select(BOOT.cleanup.map((c) => [c, c]), S.clean, (v) => { S.clean = v; }));
     drawModels();
+    drawRes();
   });
   const opts = () => ({mode: S.mode, model: S.model, model_b: S.model_b, factor: S.factor, clean: S.clean, quality: S.quality, fx: S.fx});
   const prevB = btn("Aperçu sur 3 images", {cls: "", icon: "eye"}, async () => {
@@ -770,7 +793,7 @@ PAGES.upscale = (root) => {
     el("div", {class: "card col", style: "align-self:start"}, el("div", {class: "row"}, el("h2", {text: "Vidéo"}), el("div", {class: "spacer"}), pick), chosen, vidList),
     el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Réglages"}),
       field("Type d'image", modeSeg), field("Modèle", modelBox), info, extraRow,
-      el("div", {class: "row", style: "gap:18px;align-items:flex-start"}, field("Agrandir", factorSeg), el("div", {class: "grow"}, field("Nettoyage avant IA", cleanSel))),
+      el("div", {class: "row", style: "gap:18px;align-items:flex-start"}, field("Agrandir", factorSeg), el("div", {class: "grow"}, field("Nettoyage avant IA", cleanSel))), resTxt,
       field("Modèle B (mélange, facultatif)", modelBBox), field("Fichier de sortie", qualSel), fxTxt,
       prog, el("div", {class: "row"}, prevB, startB))));
   return {update: (st) => {
@@ -1944,8 +1967,40 @@ async function poll() {
   polling = false;
 }
 
+// Accès au moteur. Sur Mac (WebKit), la page interdit eval() pour la sécurité : pywebview ne peut alors pas fabriquer
+// ses fonctions window.pywebview.api.* (il le fait avec new Function) et ne lance jamais « pywebviewready ».
+// On passe dans ce cas directement par son canal d'appel, qui n'a pas besoin d'eval.
+function bridge(waited) {
+  const pw = window.pywebview;
+  if (!pw) return null;
+  if (pw.api && typeof pw.api.boot === "function") return pw.api;
+  if (typeof pw._jsApiCallback !== "function" || typeof pw._checkValue !== "function" || !pw._returnValuesCallbacks) return null;
+  if (!["cocoa", "gtkwebkit2"].includes(pw.platform) && waited < 2000) return null;
+  const cache = {};
+  return new Proxy({}, {get: (t, name) => {
+    if (typeof name !== "string" || name === "then") return undefined;
+    return cache[name] || (cache[name] = (...args) => new Promise((resolve, reject) => {
+      const id = (Math.random() + "").substring(2);
+      pw._returnValuesCallbacks[name] = pw._returnValuesCallbacks[name] || {};
+      pw._checkValue(name, resolve, reject, id);
+      pw._jsApiCallback(name, args, id);
+    }));
+  }});
+}
+
+function fatal(e) {
+  const msg = (e && (e.message || e)) + "";
+  try { if (API && API.js_error) API.js_error(msg + "\n" + ((e && e.stack) || "")); } catch (_) { /* rien */ }
+  const page = document.getElementById("page");
+  if (page && !page.children.length) {
+    const box = el("div", {class: "card", style: "margin:40px;max-width:640px"});
+    box.append(el("h2", {}, "Moby n'a pas pu démarrer"), el("p", {class: "muted"}, "Ferme et relance l'appli. Si ça recommence, envoie ce message :"),
+      el("pre", {style: "white-space:pre-wrap;font-size:12px"}, msg));
+    page.append(box);
+  }
+}
+
 async function start() {
-  API = window.pywebview.api;
   BOOT = await API.boot();
   for (const t of BOOT.tools) TOOL[t.id] = t;
   applyTheme();
@@ -1969,6 +2024,17 @@ async function start() {
   });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !document.getElementById("overlay").hidden) { document.getElementById("overlay").hidden = true; document.getElementById("overlay").textContent = ""; } });
 }
-if (window.pywebview && window.pywebview.api && window.pywebview.api.boot) start();
-else window.addEventListener("pywebviewready", start);
+let started = false;
+const t0 = Date.now();
+function tryStart() {
+  if (started) return;
+  const api = bridge(Date.now() - t0);
+  if (!api) return;
+  started = true; API = api;
+  start().catch(fatal);
+}
+window.addEventListener("pywebviewready", tryStart);
+window.addEventListener("error", (e) => { if (started && API && API.js_error) API.js_error(`${e.message} (${e.lineno}:${e.colno})`); });
+const waitApi = setInterval(() => { tryStart(); if (started) clearInterval(waitApi); }, 80);
+tryStart();
 })();
