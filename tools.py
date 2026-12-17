@@ -15,6 +15,7 @@ import shutil
 import hashlib
 import tarfile
 import tempfile
+import queue
 import threading
 import subprocess
 
@@ -69,6 +70,112 @@ def kind_of(path):
         if e in exts:
             return k
     return ""
+
+
+# ---- infos rapides d'un fichier (taille, définition, durée…), affichées dès qu'on l'ajoute
+_INFO = {}
+_CODEC = {"h264": "H.264", "hevc": "H.265", "av1": "AV1", "vp9": "VP9", "vp8": "VP8", "prores": "ProRes",
+          "mpeg4": "MPEG-4", "mpeg2video": "MPEG-2", "aac": "AAC", "mp3": "MP3", "opus": "Opus", "flac": "FLAC",
+          "vorbis": "Vorbis", "ac3": "AC-3", "eac3": "E-AC-3", "dnxhd": "DNxHD", "mjpeg": "MJPEG"}
+
+
+def _fps_txt(r):
+    try:
+        a, _, b = (r or "").partition("/")
+        f = float(a) / float(b or 1)
+        return (f"{f:.2f}".rstrip("0").rstrip(".") + " i/s").replace(".", ",") if f > 0 else ""
+    except Exception:
+        return ""
+
+
+def _dur_txt(sec):
+    sec = int(round(sec or 0))
+    if sec <= 0:
+        return ""
+    h, r = divmod(sec, 3600)
+    m, s = divmod(r, 60)
+    return f"{h} h {m:02d}" if h else (f"{m} min {s:02d} s" if m else f"{s} s")
+
+
+def _media_info(path, size):
+    k = kind_of(path)
+    bits = []
+    if k in ("video", "audio", "gif"):
+        d = probe(path)
+        st = d.get("streams", [])
+        v = next((x for x in st if x.get("codec_type") == "video" and x.get("width")), None)
+        a = next((x for x in st if x.get("codec_type") == "audio"), None)
+        dur = float(d.get("format", {}).get("duration") or 0)
+        if v and k != "audio":
+            bits += [f"{v['width']} × {v['height']}", _fps_txt(v.get("r_frame_rate"))]
+        bits.append(_dur_txt(dur))
+        if v and k != "audio":
+            bits.append(_CODEC.get(v.get("codec_name"), (v.get("codec_name") or "").upper()))
+        elif a:
+            br = int(d.get("format", {}).get("bit_rate") or 0)
+            bits += [_CODEC.get(a.get("codec_name"), (a.get("codec_name") or "").upper()),
+                     f"{round(br / 1000)} kb/s" if br else ""]
+        if k == "video" and not a:
+            bits.append("sans son")
+    elif k == "image":
+        with Image.open(path) as im:
+            w, h = im.size
+            if im.getexif().get(0x0112) in (5, 6, 7, 8):
+                w, h = h, w
+        bits += [f"{w} × {h}", f"{w * h / 1e6:.1f} Mpx".replace(".", ",")]
+    elif k == "pdf":
+        from pypdf import PdfReader
+        n = len(PdfReader(path).pages)
+        bits.append(f"{n} page{'s' if n > 1 else ''}")
+    bits.append(O.human_size(size))
+    return " · ".join(b for b in bits if b)
+
+
+def media_info(path):
+    """Une ligne courte : « 1920 × 1080 · 25 i/s · 2 min 13 s · H.264 · 48,2 Mo ». Gardée en mémoire."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return ""
+    if os.path.isdir(path):
+        return ""
+    key = (os.path.normcase(path), st.st_mtime, st.st_size)
+    if key not in _INFO:
+        try:
+            _INFO[key] = _media_info(path, st.st_size)
+        except Exception:
+            _INFO[key] = O.human_size(st.st_size)
+    return _INFO[key]
+
+
+def media_info_cached(path):
+    """Comme media_info, sans attendre : renvoie "" si pas encore lu (la lecture se fait à côté)."""
+    try:
+        st = os.stat(path)
+        key = (os.path.normcase(path), st.st_mtime, st.st_size)
+    except OSError:
+        return ""
+    if key in _INFO:
+        return _INFO[key]
+    if key not in _INFO_WAIT:
+        _INFO_WAIT.add(key)
+        _INFO_Q.put(path)
+        if not _INFO_WORKERS:
+            for _ in range(2):          # deux lectures à la fois : rapide sans saturer le disque
+                t = threading.Thread(target=_info_worker, daemon=True)
+                _INFO_WORKERS.append(t)
+                t.start()
+    return ""
+
+
+def _info_worker():
+    while True:
+        media_info(_INFO_Q.get())
+
+
+_INFO_WAIT = set()
+_INFO_WORKERS = []
+_INFO_Q = queue.Queue()
 
 
 def accepts(tool, path):

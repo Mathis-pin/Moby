@@ -724,8 +724,14 @@ class Core:
                     continue
                 total = int(st.get("total") or 0)
                 done_segs = len(st.get("segs") or [])
+                done = int(st.get("done") or done_segs * int(st.get("chunk") or 120))
+                for sub in ("fait0", "lot0_out0", "lot1_out0"):        # images déjà agrandies, pas encore en vidéo
+                    try:
+                        done += len(os.listdir(os.path.join(d, sub)))
+                    except OSError:
+                        pass
                 out.append({"dir": d, "path": st["path"], "opts": st.get("opts") or {}, "total": total,
-                            "segs": done_segs, "name": n})
+                            "segs": done_segs, "done": min(done, total), "name": n, "out": st.get("out") or ""})
         except FileNotFoundError:
             pass
         except Exception as e:
@@ -787,15 +793,29 @@ class Core:
                               "title": ("Aperçu · " if up.kind == "preview" else "Upscaling · ") + name,
                               "sub": "", "progress": round(up.progress, 1), "state": state, "status": up.status,
                               "eta": fmt_left(self.eta.get("up")) if state == "running" else "", "speed": "",
-                              "actions": acts, "error": up.error})
+                              "actions": acts, "error": up.error,
+                              "confirm": {"cancel": "Annuler l'upscaling et effacer ce qui est déjà fait ? "
+                                                    "Pour le garder et continuer un autre jour, choisis plutôt "
+                                                    "« Reprendre plus tard »."} if up.kind == "full" else {}})
         for k in self.kept_upscales():
-            pct = 8 + 86 * (k["segs"] / max(1, math.ceil(k["total"] / 120))) if k["total"] else 0
+            frac = k["done"] / k["total"] if k["total"] else 0
+            pct = 8 + 86 * frac if k["total"] else 0
+            part = _PARTIAL.get(k["name"], "")
+            if part == "…":
+                status = "Préparation de la partie déjà faite…"
+            elif k["total"]:
+                status = (f"Mis de côté — {round(100 * frac)} % fait ({k['done']} / {k['total']} images). "
+                          "Reprend là où il s'était arrêté, même après un redémarrage.")
+            else:
+                status = "Mis de côté — reprend là où il s'était arrêté"
             items.append({"id": "upk:" + k["name"], "family": "video",
                           "title": "Upscaling · " + os.path.basename(k["path"]),
                           "sub": f"{model_by_key(k['opts'].get('model'))['label']} · × {k['opts'].get('factor', 2)}",
-                          "progress": round(min(95, pct), 1), "state": "stopped",
-                          "status": "Mis de côté — reprend là où il s'était arrêté", "eta": "", "speed": "",
-                          "actions": ["resume", "cancel"], "error": ""})
+                          "progress": round(min(95, pct), 1), "state": "stopped", "status": status, "eta": "", "speed": "",
+                          "actions": ["resume"] + (["partial"] if k["segs"] and part != "…" else []) + ["cancel"],
+                          "confirm": {"cancel": f"Supprimer le travail déjà fait ({round(100 * frac)} %) ? "
+                                                "Il faudra tout recommencer. Ta vidéo d'origine n'est pas touchée."},
+                          "error": ""})
         acts_for = {"queued": ["stop", "cancel"], "running": ["pause", "stop", "cancel"], "paused": ["resume", "stop", "cancel"],
                     "stopped": ["resume", "cancel"], "error": ["retry", "clear"], "done": ["open", "folder", "clear"],
                     "cancelled": ["retry", "clear"]}
@@ -912,6 +932,7 @@ def state():
         "drop": CORE.drop,
         "convert": {"running": cv.running, "paused": cv.paused, "summary": cv.summary, "kept": CORE.conv_kept,
                     "items": [{"name": os.path.basename(i.path), "family": i.family, "size": human_size(i.size),
+                               "info": TL.media_info_cached(i.path),
                                "state": i.state, "status": i.status, "progress": round(i.progress, 1),
                                "out": bool(i.out)} for i in cv.items]},
         "upscale": {"running": up.running, "paused": up.paused, "kind": up.kind, "progress": round(up.progress, 1),
@@ -998,6 +1019,9 @@ def task_action(task_id, action):
             CORE.up.start(k["path"], k["opts"], resume_dir=k["dir"])
         elif action == "cancel":
             O.shutil.rmtree(k["dir"], ignore_errors=True)
+        elif action == "partial" and _PARTIAL.get(name) != "…":
+            _PARTIAL[name] = "…"
+            threading.Thread(target=_export_partial, args=(k,), daemon=True).start()
         return True
     if task_id.startswith("tool:"):
         j = CORE.tools.get(task_id[5:])
@@ -1480,6 +1504,51 @@ def upscale_start(path, opts):
     return True
 
 
+def file_info(paths):
+    """Infos courtes de chaque fichier ajouté (taille, définition, durée…), pour toutes les pages."""
+    out = {}
+    for p in (paths or [])[:300]:
+        p = _txt(p, 2000)
+        if _is_allowed(p) and os.path.isfile(p):
+            out[p] = TL.media_info(p)
+    return out
+
+
+_PARTIAL = {}       # upscaling mis de côté → « … » pendant l'export de la partie déjà faite
+
+
+def _export_partial(k):
+    """Assemble les segments déjà finis d'un upscaling mis de côté en une vidéo « _partiel » à côté de la
+    vidéo d'origine (copie sans réencodage : quelques secondes). Le travail mis de côté n'est pas touché."""
+    name = k["name"]
+    try:
+        st = read_json(os.path.join(k["dir"], "etat.json"), {})
+        segs = [os.path.join(k["dir"], n) for n in st.get("segs") or [] if os.path.exists(os.path.join(k["dir"], n))]
+        ff = ffmpeg_exe()
+        if not segs or not ff:
+            raise RuntimeError("rien à assembler")
+        q = (k["opts"] or {}).get("quality", "std")
+        base, ext = os.path.splitext(k["out"] or os.path.splitext(k["path"])[0] + "_upscale.mp4")
+        out = O.unique_path(base + "_partiel" + ext)
+        lst = os.path.join(k["dir"], "partiel.txt")
+        with open(lst, "w", encoding="utf-8") as f:
+            for sg in segs:
+                f.write(f"file '{os.path.basename(sg)}'\n")
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-i", k["path"],
+               "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-shortest"] + O.audio_codec_args(q) + O.container_args(q) + [out]
+        r = O.run(cmd, timeout=3600)
+        if r.returncode != 0 or not os.path.exists(out):
+            raise RuntimeError((r.stderr or "").strip()[-200:])
+        CORE.allowed.add(os.path.normcase(os.path.abspath(out)))
+        reveal_in_folder(out)
+        CORE.set_status("Partie déjà faite : " + os.path.basename(out))
+    except Exception as e:
+        log_error(f"upscale partiel: {e}")
+        CORE.set_status("Impossible d'assembler la partie déjà faite.")
+    finally:
+        _PARTIAL.pop(name, None)
+
+
 _PROBE = {}
 
 
@@ -1495,7 +1564,8 @@ def upscale_probe(path):
             return None
         dur, w, h, fps, _ = CORE.up._probe(ff, path)
         _PROBE[key] = {"w": w, "h": h, "dur": dur} if w else None
-    return _PROBE[key]
+    r = _PROBE[key]
+    return dict(r, info=TL.media_info(path)) if r else None
 
 
 def upscale_result(action):
@@ -2306,7 +2376,7 @@ def recipe_delete(rid):
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, js_error, upscale_probe, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+API = [boot, state, js_error, upscale_probe, file_info, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,

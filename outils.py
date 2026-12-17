@@ -40,7 +40,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.6.3"
+APP_VERSION = "1.6.4"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -514,6 +514,19 @@ def unique_path(path):
         out = f"{base} ({n}){ext}"
         n += 1
     return out
+
+
+def png_complete(path):
+    """Une image PNG entièrement écrite se termine par le bloc IEND (sinon : coupée en pleine écriture)."""
+    try:
+        size = os.path.getsize(path)
+        if size < 60:
+            return False
+        with open(path, "rb") as f:
+            f.seek(size - 12)
+            return f.read(12)[4:8] == b"IEND"
+    except OSError:
+        return False
 
 
 def clear_dir(path):
@@ -3155,7 +3168,9 @@ class Upscaler:
             if attempt:
                 log_error(f"esrgan rc={rc} modele={m['key']} : nouvel essai avec des tuiles plus petites")
                 self.status = "L'IA a planté : nouvel essai avec moins de mémoire…"
-                clear_dir(dst)
+                for n in os.listdir(src):       # on ne refait que les images de ce passage
+                    if os.path.exists(os.path.join(dst, n)):
+                        os.remove(os.path.join(dst, n))
             rc = self._esrgan(src, dst, m, scale, logf, tick, list(extra) + more)
             if self.cancel:
                 return True
@@ -3300,14 +3315,23 @@ class Upscaler:
         for d in [d_in] + [b[0] for b in bufs] + [p for b in bufs for p in b[1]]:
             os.makedirs(d, exist_ok=True)
 
+        # images déjà agrandies d'un lot interrompu : gardées ici, l'IA ne les refait pas à la reprise
+        stash = [os.path.join(tmpdir, f"fait{j}") for j in range(len(models))]
+        for d in stash:
+            os.makedirs(d, exist_ok=True)
         segs = []
         if resuming:
-            # reprise : les images du lot interrompu retournent dans la file, les segments finis sont gardés
+            # reprise : les images du lot interrompu retournent dans la file, celles déjà agrandies sont gardées,
+            # les segments vidéo finis aussi
             for c_in, c_outs in bufs:
+                for j, d in enumerate(c_outs):
+                    for n in os.listdir(d):
+                        p = os.path.join(d, n)
+                        if png_complete(p):
+                            os.replace(p, os.path.join(stash[j], n))
+                    clear_dir(d)
                 for n in os.listdir(c_in):
                     os.replace(os.path.join(c_in, n), os.path.join(d_in, n))
-                for d in c_outs:
-                    clear_dir(d)
             segs = [os.path.join(tmpdir, n) for n in state.get("segs", [])
                     if os.path.exists(os.path.join(tmpdir, n))]
             for n in os.listdir(tmpdir):
@@ -3326,8 +3350,9 @@ class Upscaler:
             total = len(os.listdir(d_in))
             if rc != 0 or not total:
                 raise RuntimeError("Échec de l'extraction des images.")
-            state.update(extracted=True, total=total, segs=[])
+            state.update(extracted=True, total=total, segs=[], done=0)
             write_json(st_path, state)
+        state["chunk"] = chunk
         names = sorted(os.listdir(d_in))
 
         # chaque entrée (PNG en RVB) est mise à la taille finale, avec la bonne matrice de couleur
@@ -3340,7 +3365,10 @@ class Upscaler:
             ok = self._finish_segment(pend)
             if ok:
                 state["segs"] = state.get("segs", []) + [os.path.basename(pend[2])]
+                state["done"] = int(state.get("done") or 0) + pend[3]
                 write_json(st_path, state)
+                for d in pend[1]:       # le segment est écrit et noté : ses images ne servent plus
+                    clear_dir(d)
             return ok
 
         with open(os.path.join(tmpdir, "journal.log"), "a", encoding="utf-8", errors="replace") as lf:
@@ -3354,17 +3382,42 @@ class Upscaler:
                     os.replace(os.path.join(d_in, n), os.path.join(c_in, n))
 
                 for j, mm in enumerate(models):
+                    # images de ce lot déjà agrandies avant une interruption : on les reprend telles quelles
+                    for n in part:
+                        if os.path.exists(os.path.join(stash[j], n)):
+                            os.replace(os.path.join(stash[j], n), os.path.join(c_outs[j], n))
+                    miss = [k for k, n in enumerate(part) if not os.path.exists(os.path.join(c_outs[j], n))]
+                    if not miss:
+                        continue
+                    # SeedVR2 veut des images qui se suivent : on reprend à la première manquante
+                    todo = part[miss[0]:]
+                    for n in todo:
+                        if os.path.exists(os.path.join(c_outs[j], n)):
+                            os.remove(os.path.join(c_outs[j], n))
+
                     def tick(k=None, base=done, d=c_outs[j], j=j, mm=mm, size=len(part)):
                         k = min(size, len(os.listdir(d)) if k is None else k)
                         self.progress = 8 + 86 * (base + (j * size + k) / len(models)) / total
                         self.status = f"Amélioration IA ({mm['label']}) : {int(base + k)} / {total} images"
 
-                    if is_comfy(mm):
-                        ok = self._seedvr(c_in, c_outs[j], factor, tick)
-                        if len(models) > 1 and self.comfy:
-                            self.comfy.free()       # rend la carte graphique à Real-ESRGAN
-                    else:
-                        ok = self._esrgan_safe(c_in, c_outs[j], mm, model_scale(mm, factor), lf, tick, len(part))
+                    src = c_in
+                    if len(todo) < len(part):       # seulement les images qui manquent
+                        src = c_in + "_reste"
+                        os.makedirs(src, exist_ok=True)
+                        clear_dir(src)
+                        for n in todo:
+                            os.replace(os.path.join(c_in, n), os.path.join(src, n))
+                    try:
+                        if is_comfy(mm):
+                            ok = self._seedvr(src, c_outs[j], factor, tick)
+                            if len(models) > 1 and self.comfy:
+                                self.comfy.free()       # rend la carte graphique à Real-ESRGAN
+                        else:
+                            ok = self._esrgan_safe(src, c_outs[j], mm, model_scale(mm, factor), lf, tick, len(part))
+                    finally:
+                        if src != c_in:
+                            for n in os.listdir(src):
+                                os.replace(os.path.join(src, n), os.path.join(c_in, n))
                     if self.cancel:
                         return True
                     if not ok:
@@ -3392,7 +3445,7 @@ class Upscaler:
                 cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostats"] + inputs + \
                       ["-filter_complex", graph, "-map", "[v]", "-frames:v", str(len(part))] + venc + ["-an", seg]
                 self.enc = popen(cmd, stdout=subprocess.DEVNULL, stderr=lf)
-                pending = (self.enc, [c_in] + c_outs, seg)
+                pending = (self.enc, [c_in] + c_outs, seg, len(part))
                 segs.append(seg)
             self.status = "Encodage de la fin de la vidéo…"
             if pending and not finish(pending):
@@ -3416,12 +3469,18 @@ class Upscaler:
         return True
 
     def _finish_segment(self, pending):
-        proc, dirs, seg = pending
+        """Attend l'encodage d'un segment. Ses images ne sont effacées qu'une fois le segment noté comme fini :
+        un arrêt à ce moment-là ne perd donc rien (à la reprise, le lot est simplement réencodé)."""
+        proc, dirs, seg = pending[:3]
         rc = proc.wait()
         self.enc = None
-        for d in dirs:
-            clear_dir(d)
-        return rc == 0 and os.path.exists(seg)
+        ok = rc == 0 and os.path.exists(seg) and os.path.getsize(seg) > 0
+        if not ok and os.path.exists(seg):
+            try:
+                os.remove(seg)
+            except Exception:
+                pass
+        return ok
 
     # ---------------- aperçu sur 3 images prises au hasard
     def _run_preview(self, path, opts):

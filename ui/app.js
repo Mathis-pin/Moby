@@ -212,7 +212,7 @@ const STATE_PILL = {running: ["run", "En cours"], queued: ["wait", "En attente"]
   stopped: ["pause", "Mis de côté"], done: ["ok", "Terminé"], error: ["bad", "Échec"], cancelled: ["wait", "Annulé"]};
 const ACT_LABEL = {pause: ["Pause", "pause"], resume: ["Reprendre", "resume"], stop: ["Reprendre plus tard", "stop"],
   cancel: ["Annuler", "cancel"], retry: ["Réessayer", "retry"], open: ["Ouvrir", "open"], folder: ["Dossier", "folder"],
-  clear: ["Retirer", "clear"], see: ["Voir le résultat", "eye"]};
+  clear: ["Retirer", "clear"], see: ["Voir le résultat", "eye"], partial: ["Voir ce qui est fait", "eye"]};
 function taskRow(t) {
   const row = el("div", {class: "task"});
   const F = FAM[t.family] || FAM.download;
@@ -226,6 +226,7 @@ function taskRow(t) {
   const acts = el("div", {class: "acts"});
   row.append(ic, el("div", {class: "body"}, el("div", {class: "top"}, title, el("div", {class: "row", style: "gap:8px;flex:none;flex-wrap:nowrap"}, resB, pct)), bar, meta), acts);
   row.update = (t) => {
+    row.t = t;
     title.textContent = t.title; title.title = t.title;
     const live = t.state === "running" || t.state === "paused" || t.state === "stopped" || t.state === "queued";
     pct.textContent = live ? Math.round(t.progress) + " %" : "";
@@ -257,9 +258,11 @@ function taskRow(t) {
       acts.dataset.k = key; acts.textContent = "";
       for (const a of t.actions) {
         const [l, ic2] = ACT_LABEL[a] || [a, "plus"];
-        const b = btn(a === "stop" || a === "resume" || a === "retry" || a === "open" || a === "see" ? l : "", {cls: "sm" + (a === "cancel" ? " danger" : ""), icon: ic2, title: l},
+        const b = btn(a === "stop" || a === "resume" || a === "retry" || a === "open" || a === "see" || a === "partial" ? l : "", {cls: "sm" + (a === "cancel" ? " danger" : ""), icon: ic2, title: l},
           async () => {
             if (a === "see" || (t.tool && PAGE !== "tool" && (a === "open" || a === "folder") && false)) { SAVED["tool_" + t.tool] = Object.assign(SAVED["tool_" + t.tool] || {files: [], opts: {}}, {job: t.job, shown: null}); go("tool:" + t.tool); return; }
+            const ask = row.t && row.t.confirm && row.t.confirm[a];
+            if (ask && !confirmBox(ask)) return;
             b.disabled = true; await call("task_action", t.id, a); b.disabled = false; poll();
           });
         if (!b.textContent) b.classList.add("iconbtn");
@@ -663,7 +666,7 @@ PAGES.convert = (root) => {
   let lastKey = "";
   return {update: (st) => {
     const c = st.convert;
-    const key = c.items.map((i) => i.name + i.state + i.status + Math.round(i.progress)).join("|") + c.running;
+    const key = c.items.map((i) => i.name + i.state + i.status + Math.round(i.progress) + (i.info || "")).join("|") + c.running;
     sum.textContent = c.items.length ? `${c.items.length} fichier${c.items.length > 1 ? "s" : ""}` : "";
     clear.disabled = c.running;
     startB.disabled = c.running || !c.items.length;
@@ -686,13 +689,25 @@ PAGES.convert = (root) => {
         it.state === "running" ? el("span", {class: "pill run", text: Math.round(it.progress) + " %"}) : it.state === "skipped" ? el("span", {class: "pill wait", text: "Ignoré"}) : null;
       const rm = c.running ? null : btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, async () => { await call("convert_remove", [i]); poll(); });
       const show = it.out ? btn("", {cls: "sm iconbtn ghost", icon: "folder", title: "Afficher"}, () => call("convert_open", i)) : null;
-      list.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: it.name}), el("span", {text: [it.size, it.status].filter(Boolean).join("  ·  ")})), pill, show, rm));
+      list.appendChild(el("div", {class: "li"}, b, el("div", {class: "grow"}, el("b", {text: it.name}), el("span", {text: [it.info || it.size, it.status].filter(Boolean).join("  ·  ")})), pill, show, rm));
     });
     void rows;
   }, drop: async (paths) => { const n = await call("convert_add_paths", paths); if (n) toast(`${n} fichier${n > 1 ? "s" : ""} ajouté${n > 1 ? "s" : ""}.`); else toast("Ces fichiers ne peuvent pas être convertis.", true); poll(); }};
 };
 
 /* ---- Upscaling */
+// infos courtes des fichiers ajoutés (taille, définition, durée…), demandées une fois au moteur
+const FINFO = {};
+let finfoWait = null;
+function needInfo(paths, redraw) {
+  const miss = paths.filter((p) => !(p in FINFO));
+  if (!miss.length || finfoWait) return;
+  finfoWait = call("file_info", miss).then((r) => {
+    for (const p of miss) FINFO[p] = (r && r[p]) || "";
+    finfoWait = null; redraw();
+  }, () => { finfoWait = null; });
+}
+
 function resLabel(w, h) {
   const s = Math.min(w, h);
   const name = [[4320, "8K"], [3000, "6K"], [2700, "5K"], [2160, "4K"], [1440, "1440p"], [1080, "1080p"], [720, "720p"]].find(([l]) => s >= l);
@@ -709,7 +724,7 @@ PAGES.upscale = (root) => {
   let vids = [];
   function drawVids() {
     vidList.textContent = "";
-    chosen.textContent = U.path ? "Vidéo : " + U.name : "Choisis une vidéo dans la liste ou sur ton ordinateur.";
+    chosen.textContent = U.path ? "Vidéo : " + U.name + (U.info ? " · " + U.info : "") : "Choisis une vidéo dans la liste ou sur ton ordinateur.";
     const all = vids.slice();
     if (U.path && !all.some((v) => v.path === U.path)) all.unshift({path: U.path, name: U.name, size: ""});
     if (!all.length) vidList.appendChild(el("div", {class: "empty", text: "Aucune vidéo téléchargée pour l'instant."}));
@@ -728,8 +743,11 @@ PAGES.upscale = (root) => {
   let probe = null, probed = "";
   async function drawRes() {
     if (U.path !== probed) {
-      probed = U.path; probe = null; resTxt.textContent = U.path ? "Lecture de la définition…" : "";
-      if (U.path) { const p = U.path, r = await call("upscale_probe", p); if (p !== U.path) return; probe = r; }
+      probed = U.path; probe = null; U.info = ""; resTxt.textContent = U.path ? "Lecture de la définition…" : "";
+      if (U.path) {
+        const p = U.path, r = await call("upscale_probe", p); if (p !== U.path) return; probe = r;
+        U.info = r && r.info ? r.info : ""; chosen.textContent = "Vidéo : " + U.name + (U.info ? " · " + U.info : "");
+      }
     }
     resTxt.textContent = "";
     if (!probe || !S.factor) return;
@@ -1102,6 +1120,7 @@ PAGES.tool = (root, tid) => {
   }
   const ordered = !t.per_file;
   function drawFiles() {
+    if (!isFolder) needInfo(S.files, drawFiles);
     list.textContent = "";
     countTxt.textContent = S.files.length > 1 ? `${S.files.length} fichiers` : "";
     clearB.classList.toggle("hidden", !S.files.length);
@@ -1115,8 +1134,9 @@ PAGES.tool = (root, tid) => {
           btn("", {cls: "sm iconbtn ghost", icon: "down", title: "Descendre", disabled: i === S.files.length - 1}, () => { S.files.splice(i + 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }));
       }
       tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawFiles(); inspect(); preview(); }));
-      const row = el("div", {class: "li" + (i === S.sel && t.has_inspect && S.files.length > 1 ? " sel" : "")}, b,
-        el("div", {class: "grow"}, el("b", {text: (ordered && S.files.length > 1 ? `${i + 1}. ` : "") + name}), el("span", {text: p})), tools);
+      const row = el("div", {class: "li" + (i === S.sel && t.has_inspect && S.files.length > 1 ? " sel" : ""), title: p}, b,
+        el("div", {class: "grow"}, el("b", {text: (ordered && S.files.length > 1 ? `${i + 1}. ` : "") + name}),
+          el("span", {text: isFolder ? p : (FINFO[p] || "Lecture…")})), tools);
       if (t.has_inspect) row.addEventListener("click", (e) => { if (e.target.closest("button")) return; S.sel = i; drawFiles(); inspect(); });
       list.appendChild(row);
     });
