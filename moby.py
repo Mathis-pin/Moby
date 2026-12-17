@@ -30,6 +30,7 @@ import petits as PT
 import plus  # noqa: F401  (outils ajoutés : proxys, synchro son, palette, icônes, Wi-Fi)
 import pdf_plus  # noqa: F401  (outils PDF : préflight, imposition, comparaison, scan cherchable)
 import coffre  # noqa: F401  (coffre-fort de fichiers chiffré)
+import obf  # noqa: F401  (protection / obfuscation de code Lua, Python, JavaScript)
 
 TL.load_recipes()
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
@@ -124,7 +125,8 @@ CATALOG = [
         ("Rangement auto", "par type, par date, par extension", "tool:tidy"),
         ("Renommer en lot", "numéros, dates, modèles", "tool:rename"),
         ("Vérifier un fichier", "empreinte SHA-256", "tool:hash"),
-        ("Coffre-fort", "chiffrer fichiers et dossiers (mot de passe)", "tool:coffre")]},
+        ("Coffre-fort", "chiffrer fichiers et dossiers (mot de passe)", "tool:coffre"),
+        ("Protéger du code", "Lua, Python, JS : illisible mais fonctionnel", "tool:code_protect")]},
     {"id": "3d", "name": "3D", "color": "#8b7cff", "tools": [
         ("Convertir", "STL, OBJ, 3MF, GLB", "tool:mesh_convert"),
         ("Réparer", "trous, faces inversées", "tool:mesh_repair"),
