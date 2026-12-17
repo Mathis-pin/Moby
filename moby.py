@@ -31,6 +31,10 @@ import plus  # noqa: F401  (outils ajoutés : proxys, synchro son, palette, icô
 import pdf_plus  # noqa: F401  (outils PDF : préflight, imposition, comparaison, scan cherchable)
 import coffre  # noqa: F401  (coffre-fort de fichiers chiffré)
 import obf  # noqa: F401  (protection / obfuscation de code Lua, Python, JavaScript)
+import qr as QR  # (QR codes stylés, Wi-Fi de ce PC)
+import son as SON  # (mastering, mixage)
+import dictee as DIC  # (dictée partout)
+import voix as VX  # (voix off IA, clonage, voix → voix)
 
 TL.load_recipes()
 from outils import (APP_NAME, APP_VERSION, DEP_DIR, IS_WIN, IS_MAC, PLAT, Config, History, ToolGate, Updater,
@@ -88,6 +92,12 @@ CATALOG = [
         ("Stabiliser", "vidéo tremblée", "tool:stabilize"),
         ("Enregistrer l'écran", "avec ou sans micro", "record")]},
     {"id": "audio", "name": "Audio", "color": "#ff5c7a", "tools": [
+        ("Voix off IA", "lit ton texte avec une vraie voix", "voice"),
+        ("Voix → voix", "change de voix, garde les intonations", "tool:voice_convert"),
+        ("Mes voix", "créer, cloner, gérer", "voices"),
+        ("Dictée partout", "tiens une touche, parle, c'est écrit", "dictation"),
+        ("Mastering", "le son de ton morceau de référence", "tool:mastering"),
+        ("Mixage auto", "voix, batterie, basse, instru", "tool:mixage"),
         ("Séparer voix et musique", "karaoké, sample, remix", "tool:separate"),
         ("Débruiter", "vent, souffle, ventilateur", "tool:denoise"),
         ("Transcrire", "texte et sous-titres", "tool:transcribe"),
@@ -133,7 +143,7 @@ CATALOG = [
         ("Simplifier", "moins de polygones", "tool:mesh_simplify"),
         ("Mesures", "volume, poids, filament", "tool:mesh_measure")]},
     {"id": "utils", "name": "Utilitaires", "color": "#64748b", "tools": [
-        ("QR codes", "créer (lien, Wi-Fi) et lire", "tool:qr"),
+        ("QR codes", "stylés, avec logo, lien ou Wi-Fi", "tool:qr"),
         ("Mots de passe", "coffre à mots de passe (code principal)", "vault"),
         ("Mots de passe Wi-Fi", "ceux enregistrés sur ce PC", "tool:wifi_keys"),
         ("Capture d'écran", "annotations, flou automatique", "capture"),
@@ -561,6 +571,9 @@ class Core:
         self._restore()
         self.watcher = PT.Watcher(self)
         self.after = PT.AfterAll(self)
+        DIC.DICTATION.copy = clipboard_set
+        DIC.ENGINE.before = DIC.EDITOR.before = lambda: None if VX.ENGINE.busy else VX.ENGINE.stop()
+        VX.ENGINE.before = DIC.free
         threading.Thread(target=self._startup, daemon=True).start()
         threading.Thread(target=self._ticker, daemon=True).start()
 
@@ -605,6 +618,10 @@ class Core:
 
     def _startup(self):
         try:
+            O.MOVER.clean_old()         # modèles déplacés sur un autre disque : l'ancien emplacement peut être vidé
+        except Exception as e:
+            log_error(f"ancien emplacement: {e}")
+        try:
             self.status = "Vérification des composants…"
             missing = not os.path.exists(YTDLP) or not ffmpeg_exe()
             self.refresh_env()
@@ -624,6 +641,8 @@ class Core:
         while True:
             try:
                 self.up.comfy_idle()
+                VX.ENGINE.idle()
+                DIC.DICTATION.tick()
                 au = self.app_update
                 if au.last and time.time() - au.last > APP_CHECK_EVERY and au.state not in ("downloading", "ready"):
                     threading.Thread(target=au.check, daemon=True).start()
@@ -708,6 +727,9 @@ class Core:
 
     def shutdown(self):
         """Fermeture : tout ce qui tourne est mis de côté pour être repris au prochain lancement."""
+        O.MOVER.cancel = True
+        DIC.DICTATION.shutdown()
+        VOICE_REC.stop()
         for j in self.dl.jobs:
             if j.state == "running":
                 j.pausing = j.cancel = True
@@ -716,6 +738,7 @@ class Core:
             self.conv_kept = True
             self.conv.stop(keep=True)
         self.tools.shutdown()
+        VX.ENGINE.stop()
         if self.up.running and self.up.kind == "full":
             self.up.stop(keep=True)
         elif self.up.running:
@@ -924,6 +947,8 @@ def boot():
                     "size": human_size(model_size(m))} for m in UPSCALE_MODELS],
         "settings": settings_get(),
         "tools": TL.public_specs(),
+        "voice": VX.options(),
+        "dictee": {"keys": [k[:2] for k in DIC.KEYS], "langs": IA.LANGS, "supported": DIC.supported()},
         "ia_needs": {k: True for k in IA.NEEDS},
         "theme": CORE.cfg.get("theme", "auto"),
         "tool_last": {k: v for k, v in (read_json(TOOL_LAST_FILE, {}) or {}).items() if k in TL.TOOLS and isinstance(v, dict)},
@@ -963,6 +988,8 @@ def state():
                     "eta": fmt_left(CORE.eta.get("up")) if up.running and not up.paused else ""},
         "app_update": CORE.app_update.snapshot(),
         "ia": IA.INSTALLER.snapshot(),
+        "dictee": {"phase": DIC.DICTATION.phase, "n": len(DIC.DICTATION.last)},
+        "models": O.MOVER.state(),
         "rec": PT.RECORDER.state(),
         "after": CORE.after.state(),
         "machine": CORE.res.machine() if CORE.res.data else {},
@@ -2162,7 +2189,7 @@ def tool_start(tid, paths, opts):
     t = _tool(tid)
     files = _paths_ok(t, paths)
     o = _tool_opts(t, opts)
-    if t["kind"] != "optional" or o.get("mode") == "read":
+    if t["kind"] not in ("optional", "custom") or o.get("mode") == "read":
         if len(files) < t["min_files"]:
             return {"ok": False, "text": "Choisis d'abord un dossier." if t["kind"] == "folder" else "Ajoute d'abord des fichiers."}
     if not t["multi"]:
@@ -2170,10 +2197,19 @@ def tool_start(tid, paths, opts):
     j = CORE.tools.add(TL.ToolJob(t["id"], files, o))
     CORE.save_tasks()
     try:
-        tool_remember(t["id"], o)
+        if t["kind"] != "custom" or t["id"] == "voice_over":
+            tool_remember(t["id"], o)
     except Exception as e:
         log_error(f"réglages outil: {e}")
     return {"ok": True, "job": j.id}
+
+
+def _listen(d):
+    """Extraits à comparer (avant / après / référence) : adresses lisibles par la page."""
+    if not d:
+        return None
+    return {"name": d["name"], "sync": d["sync"], "freqs": d["freqs"], "curves": d["curves"],
+            "tracks": [{"label": t["label"], "url": MEDIA.url(t["path"])} for t in d["tracks"] if os.path.isfile(t["path"])] if MEDIA else []}
 
 
 def tool_job(jid):
@@ -2184,7 +2220,7 @@ def tool_job(jid):
         _allow(o)
     return {"id": j.id, "state": j.state, "status": j.status, "error": j.error, "progress": round(j.progress, 1),
             "summary": j.report.get("summary", ""), "tables": j.report.get("tables", []), "edit": bool(j.report.get("edit")),
-            "text": j.report.get("text", ""), "files": [os.path.basename(f) for f in j.files],
+            "text": j.report.get("text", ""), "listen": _listen(j.report.get("listen")), "voice": j.report.get("voice", ""), "files": [os.path.basename(f) for f in j.files],
             "outputs": [{"name": os.path.basename(o.rstrip("\\/")), "dir": os.path.isdir(o)} for o in j.outputs]}
 
 
@@ -2343,7 +2379,7 @@ class MediaServer:
                 pass
 
             def do_GET(self):
-                parts = self.path.split("/")
+                parts = self.path.split("?")[0].split("/")
                 if len(parts) != 3 or parts[1] != srv.token or parts[2] not in srv.files:
                     self.send_error(404)
                     return
@@ -2369,6 +2405,7 @@ class MediaServer:
                          ".ogg": "audio/ogg", ".flac": "audio/flac", ".opus": "audio/ogg"}.get(ext, "application/octet-stream")
                 self.send_header("Content-Type", ctype)
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(end - start + 1))
                 self.end_headers()
                 try:
@@ -2604,6 +2641,138 @@ def compare_view(jid, index=0):
 
 
 # --------------------------------------------------------------------------
+# QR codes, mixage, dictée, voix, emplacement des modèles
+# --------------------------------------------------------------------------
+def wifi_here(name=""):
+    return QR.wifi_here(_txt(name, 100) if name else "")
+
+
+def mix_roles(paths):
+    t = _tool("mixage")
+    return SON.mix_inspect_roles(_paths_ok(t, paths))
+
+
+def dictee_state():
+    return {**DIC.DICTATION.state(), "mics": DIC.mics() if DIC.supported() else []}
+
+
+def dictee_set(values):
+    DIC.DICTATION.set(values if isinstance(values, dict) else {})
+    return dictee_state()
+
+
+def voice_list():
+    return [{**v, "url": MEDIA.url(VX.voice_path(v["id"])) if MEDIA else ""} for v in VX.voices()]
+
+
+def voice_rename(vid, name):
+    return VX.rename_voice(_txt(vid, 30), _txt(name, 60))
+
+
+def voice_delete(vid):
+    return VX.delete_voice(_txt(vid, 30))
+
+
+def voice_takes(jid):
+    """Les trois propositions d'une nouvelle voix, à écouter."""
+    j = CORE.tools.get(_txt(jid, 40))
+    t = (j.report.get("takes") if j else None) or {}
+    return {"urls": [MEDIA.url(p) for p in t.get("paths", []) if os.path.isfile(p)], "desc": t.get("desc", "")}
+
+
+def voice_keep(jid, i, name):
+    j = CORE.tools.get(_txt(jid, 40))
+    t = (j.report.get("takes") if j else None) or {}
+    try:
+        p = t["paths"][int(i)]
+    except Exception:
+        return ""
+    return VX.save_voice(p, _txt(name, 60), "design", t["desc"], t["text"]) if os.path.isfile(p) else ""
+
+
+def voice_speech(jid):
+    """Résultat d'une voix off : le fichier entier et chaque réplique, pour réécouter et refaire."""
+    j = CORE.tools.get(_txt(jid, 40))
+    s = (j.report.get("speech") if j else None) or None
+    if not s or not os.path.isfile(s["path"]):
+        return None
+    _allow(s["path"])
+    v = int(os.path.getmtime(s["path"]) * 1000)
+    parts = []
+    for i, p in enumerate(s["parts"]):
+        f = VX.part_path(s["project"], i)
+        parts.append({**p, "url": MEDIA.url(f) + f"?v={v}" if f else ""})
+    return {"project": s["project"], "name": os.path.basename(s["path"]), "path": s["path"], "url": MEDIA.url(s["path"]) + f"?v={v}", "parts": parts}
+
+
+class VoiceRec:
+    """Prise de voix depuis Moby (clonage, voix → voix)."""
+
+    def __init__(self):
+        self.mic = None
+        self.t0 = 0.0
+
+    def start(self, name):
+        self.stop()
+        m = DIC.Mic(48000)
+        m.start(name)
+        self.mic, self.t0 = m, time.time()
+
+    def stop(self):
+        m, self.mic = self.mic, None
+        return m.stop() if m else None
+
+
+VOICE_REC = VoiceRec()
+
+
+def voice_mics():
+    return DIC.mics()
+
+
+def voice_rec(action, mic=""):
+    """start, level, cancel ou stop (renvoie alors le fichier enregistré)."""
+    if action == "start":
+        try:
+            VOICE_REC.start(_txt(mic, 200) if mic else "")
+            return {"ok": True}
+        except Exception as e:
+            log_error(f"micro: {e}")
+            return {"ok": False, "text": "Micro introuvable, ou bloqué par Windows (Paramètres → Confidentialité → Microphone)."}
+    if action == "level":
+        m = VOICE_REC.mic
+        return {"level": min(1.0, (m.level * 7) ** 0.7) if m else 0, "secs": round(time.time() - VOICE_REC.t0, 1) if m else 0, "on": bool(m)}
+    x = VOICE_REC.stop()
+    if action != "stop" or x is None or not len(x):
+        return {"ok": False, "text": "Rien n'a été enregistré."}
+    folder = os.path.join(os.path.expanduser("~"), "Music", "Moby")
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, time.strftime("Prise de voix %Y-%m-%d %H.%M.%S.wav"))
+    with open(out, "wb") as f:
+        f.write(DIC.wav_bytes(x, 48000))
+    _allow(out)
+    return {"ok": True, "path": out, "name": os.path.basename(out), "secs": round(len(x) / 48000, 1), "url": MEDIA.url(out) if MEDIA else ""}
+
+
+def models_place(action="state"):
+    """Dossier des gros modèles : le voir, le changer de disque, revenir au dossier d'origine, annuler."""
+    m = O.MOVER
+    text = ""
+    if action == "cancel":
+        m.cancel = True
+    elif action in ("choose", "reset"):
+        if CORE.tools and any(j.state in ("running", "paused") for j in CORE.tools.jobs) or CORE.up.running or CORE.installer.running or IA.INSTALLER.current:
+            text = "Attends la fin des tâches en cours avant de déplacer les modèles."
+        else:
+            d = DEP_DIR if action == "reset" else _dialog_folder()
+            if d:
+                VX.ENGINE.stop()
+                DIC.free()
+                text = m.start(d)
+    return {**m.state(), "size": human_size(m.size()) if action == "state" else "", "text": text}
+
+
+# --------------------------------------------------------------------------
 # Recettes (outils enchaînés)
 # --------------------------------------------------------------------------
 def recipe_list():
@@ -2639,7 +2808,8 @@ API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_r
        ia_state, ia_install, ia_remove, tool_needs, image_view, erase_start, tool_output_path, editor_open, editor_save,
        reveal, screen_capture, capture_load, capture_sensitive, color_at, capture_save, rec_mics, rec_start, rec_stop,
        watch_list, watch_add, watch_remove, after_set, compare_view,
-       recipe_list, recipe_save, recipe_delete]
+       recipe_list, recipe_save, recipe_delete, wifi_here, mix_roles, dictee_state, dictee_set, voice_list, voice_rename, voice_delete,
+       voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place]
 
 
 # --------------------------------------------------------------------------
@@ -2815,7 +2985,7 @@ def selftest():
         res["pywebview"] = True
         mods = {}
         for m in ("numpy", "pypdf", "cryptography", "pyzipper", "py7zr", "fontTools.ttLib", "fontTools.subset", "brotli",
-                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "onnxruntime", "cv2", "zxingcpp", "mutagen", "psutil", "ctranslate2", "sentencepiece"):
+                  "vtracer", "trimesh", "networkx", "lxml", "fast_simplification", "qrcode", "onnxruntime", "cv2", "zxingcpp", "mutagen", "psutil", "ctranslate2", "sentencepiece") + (("sounddevice",) if IS_WIN or IS_MAC else ()):
             try:
                 __import__(m)
                 mods[m] = True
@@ -2831,6 +3001,16 @@ def selftest():
         import trimesh
         trimesh.creation.box().export(file_type="3mf")
         res["outils"] = len(TL.TOOLS)
+        for f in ("voix_moteur.py", "voix_conversion.py"):
+            if not os.path.isfile(os.path.join(VX.SCRIPTS, f)):
+                raise RuntimeError(f"{f} manque dans l'appli")
+        _, _, _, ok_qr, _, _ = QR.build({**{f["key"]: f["default"] for f in TL.TOOLS["qr"]["fields"]}, "text": "https://volyma.fr", "caption": "Essai"}, 400)
+        import numpy as np
+        t = np.arange(48000 * 4) / 48000
+        y, _ = SON.master(np.stack([0.1 * np.sin(2 * np.pi * 220 * t)] * 2, axis=1).astype(np.float32), 48000)
+        res["qr"], res["mastering"] = ok_qr, round(SON.loudness(y, 48000)["I"], 1)
+        if not ok_qr or abs(res["mastering"] + 14) > 0.5:
+            raise RuntimeError("QR code ou mastering en défaut")
         if any(v is not True for v in mods.values()):
             raise RuntimeError("module manquant")
         res["ok"] = "/*SCRIPT*/" not in html and "/*STYLE*/" not in html

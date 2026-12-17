@@ -225,7 +225,7 @@ def clean_opts(t, opts):
             if typ in ("seg", "select"):
                 allowed = [str(o[0]) for o in f["options"]]
                 v = str(v) if str(v) in allowed else str(f.get("default", allowed[0]))
-            elif typ == "number":
+            elif typ in ("number", "range"):
                 v = float(str(v).replace(",", "."))
                 v = max(f.get("min", -1e12), min(f.get("max", 1e12), v))
             elif typ == "toggle":
@@ -234,6 +234,14 @@ def clean_opts(t, opts):
                 v = v if re.fullmatch(r"#[0-9a-fA-F]{6}", str(v or "")) else f.get("default", "#ffffff")
             elif typ in ("file", "dir"):
                 v = str(v or "")
+            elif typ == "tracks":           # rôle, volume et position de chaque piste (mixage)
+                roles = [r[0] for r in f["roles"]]
+                v = {str(p)[:2000]: {"role": q.get("role") if q.get("role") in roles else "", "mute": bool(q.get("mute")),
+                                     "gain": max(-24.0, min(24.0, float(q.get("gain") or 0))),
+                                     "pan": None if q.get("pan") in (None, "") else max(-100.0, min(100.0, float(q["pan"])))}
+                     for p, q in list((v or {}).items())[:200] if isinstance(q, dict)} if isinstance(v, dict) else {}
+            elif typ == "textarea":
+                v = str(v if v is not None else "")[:20000]
             else:
                 v = str(v if v is not None else "")[:2000]
         except Exception:
@@ -1803,61 +1811,6 @@ def t_mesh_measure(ctx, f, o):
 # ==========================================================================
 # UTILITAIRES
 # ==========================================================================
-@tool("qr", "QR codes", "utils", "Crée un QR code (lien, texte, Wi-Fi) ou lis ceux d'une image.",
-      accept=("image",), kind="optional", per_file=False,
-      fields=[F("mode", "Que faire ?", "seg", "create", options=[["create", "Créer"], ["read", "Lire une image"]]),
-              F("kind", "Contenu", "seg", "text", options=[["text", "Lien ou texte"], ["wifi", "Wi-Fi"]], show={"mode": "create"}),
-              F("text", "Lien ou texte", "textarea", "", placeholder="https://volyma.fr", show={"mode": "create", "kind": "text"}),
-              F("ssid", "Nom du Wi-Fi", "text", "", show={"mode": "create", "kind": "wifi"}),
-              F("wpw", "Mot de passe du Wi-Fi", "password", "", show={"mode": "create", "kind": "wifi"}),
-              F("fmt", "Format", "seg", "png", options=[["png", "PNG"], ["svg", "SVG (vectoriel, pour l'impression)"]],
-                show={"mode": "create"}),
-              F("color", "Couleur", "color", "#14113a", show={"mode": "create"}),
-              F("_dir", "Dossier de sortie", "dir", "", show={"mode": "create"})])
-def t_qr(ctx, files, o):
-    if o["mode"] == "read":
-        if not files:
-            raise ToolError("Ajoute une image contenant un QR code.")
-        import zxingcpp
-        rows = []
-        for f in files:
-            res = zxingcpp.read_barcodes(_open_img(f).convert("RGB"))
-            for r in res:
-                rows.append([os.path.basename(f), r.format.name if hasattr(r.format, "name") else str(r.format), r.text])
-            if not res:
-                rows.append([os.path.basename(f), "", "aucun code trouvé"])
-        ctx.table("Codes lus", ["Image", "Type", "Contenu"], rows)
-        return
-    import qrcode
-    if o["kind"] == "wifi":
-        if not o["ssid"]:
-            raise ToolError("Indique le nom du Wi-Fi.")
-        esc = lambda s: re.sub(r'([\\;,:"])', r"\\\1", s)
-        data = f"WIFI:T:{'WPA' if o['wpw'] else 'nopass'};S:{esc(o['ssid'])};P:{esc(o['wpw'])};;"
-        base = "QR_wifi_" + re.sub(r"\W+", "_", o["ssid"])[:30]
-    else:
-        data = o["text"].strip()
-        if not data:
-            raise ToolError("Écris le lien ou le texte à mettre dans le QR code.")
-        base = "QR_" + re.sub(r"\W+", "_", re.sub(r"^https?://(www\.)?", "", data))[:40].strip("_")
-    folder = o.get("_dir") or os.path.join(O.Config().get("download_dir") or os.path.expanduser("~"), "QR codes")
-    os.makedirs(folder, exist_ok=True)
-    out = ctx.out(os.path.join(folder, base + "." + o["fmt"]), "", "." + o["fmt"], folder=folder)
-    q = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4, box_size=20)
-    q.add_data(data)
-    q.make(fit=True)
-    if o["fmt"] == "svg":
-        import qrcode.image.svg
-        img = q.make_image(image_factory=qrcode.image.svg.SvgPathImage)
-        svg = img.to_string(encoding="unicode").replace('fill="#000000"', f'fill="{o["color"]}"')
-        with open(out, "w", encoding="utf-8") as fh:
-            fh.write(svg)
-    else:
-        img = q.make_image(fill_color=o["color"], back_color="white").convert("RGB")
-        img.save(out)
-    ctx.add(out)
-
-
 # ==========================================================================
 # Exécution
 # ==========================================================================
@@ -1963,7 +1916,8 @@ class ToolRunner:
             time.sleep(0.2)
 
     def saved(self):
-        return [j.to_dict() for j in self.jobs if j.state in ("queued", "running", "paused", "stopped") and j.tid not in ("erase", "sub_editor")]
+        return [j.to_dict() for j in self.jobs if j.state in ("queued", "running", "paused", "stopped") and j.tid not in ("erase", "sub_editor")
+                and TOOLS[j.tid]["kind"] != "custom"]
 
 
 # --------------------------------------------------------------------------
@@ -1971,7 +1925,7 @@ class ToolRunner:
 # --------------------------------------------------------------------------
 RECIPES_FILE = os.path.join(O.DEP_DIR, "recettes.json")
 RECIPES = {}
-NOT_IN_RECIPES = {"sub_editor", "erase", "duplicates", "hash", "audio_bpm", "mesh_measure", "qr", "tidy", "rename", "archive",
+NOT_IN_RECIPES = {"sub_editor", "erase", "voice_convert", "duplicates", "hash", "audio_bpm", "mesh_measure", "qr", "tidy", "rename", "archive",
                   "image_meta", "ocr"}
 
 

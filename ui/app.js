@@ -54,6 +54,10 @@ const ICONS = {
   clear: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   spark: "M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
+  mic: "M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15zM5 11.5a7 7 0 0 0 14 0M12 18.5V22M8.5 22h7",
+  speaker: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11",
+  mute: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5",
+  stopsq: "M6 6h12v12H6z",
   link: "M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1",
   back: "M15 5l-7 7 7 7",
   up: "M6 15l6-6 6 6",
@@ -196,11 +200,13 @@ function go(page, sub) {
   else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
   PAGE = page;
-  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils", vault: "utils"};
+  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils", vault: "utils", voice: "audio", voices: "audio", dictation: "audio"};
   const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PFAM[page] || PAGE_FAM[page];
   setAccent(fam || "download");
   const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || PFAM[page]) ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
   for (const b of document.querySelectorAll(".nav")) b.classList.toggle("on", b.dataset.page === navKey);
+  if (VIEW && VIEW.leave) VIEW.leave();
+  stopSound();
   const root = document.getElementById("page");
   root.textContent = "";
   VIEW = PAGES[page] ? PAGES[page](root, arg) : PAGES.home(root);
@@ -1045,6 +1051,25 @@ PAGES.library = (root) => {
   }};
 };
 
+/* ---- où ranger les gros modèles d'IA */
+function placeCard() {
+  const dir = el("span", {class: "grow", style: "font-weight:600;word-break:break-all"}), size = el("span", {class: "muted"}), msg = el("p", {class: "small", style: "margin:0;font-weight:600"}), bar = el("div", {class: "bar hidden"}, el("i"));
+  const act = async (a) => { const r = await call("models_place", a); if (r && r.text) toast(r.text, true); if (r) draw(r); };
+  const ch = btn("Changer de disque…", {cls: "sm", icon: "folder"}, () => act("choose")), re = btn("Revenir au dossier d'origine", {cls: "sm"}, () => act("reset")), ca = btn("Annuler", {cls: "sm danger", icon: "cancel"}, () => act("cancel"));
+  const box = el("div", {class: "card col", style: "gap:14px"}, el("div", {class: "row"}, el("h2", {text: "Dossier des modèles d'IA"}), el("div", {class: "spacer"}), size),
+    el("p", {class: "muted", style: "margin:0", text: "Les modèles pèsent plusieurs gigaoctets. Si ton disque principal est plein, range-les sur un autre : Moby copie tout, vérifie chaque fichier, puis libère l'ancien emplacement."}),
+    el("div", {class: "row"}, dir, ch, re, ca), bar, msg);
+  function draw(m) {
+    dir.textContent = m.dir; if (m.size) size.textContent = m.size;
+    ch.classList.toggle("hidden", m.running || m.done); re.classList.toggle("hidden", m.running || m.done || m.default); ca.classList.toggle("hidden", !m.running);
+    bar.classList.toggle("hidden", !m.running); bar.firstChild.style.width = m.progress + "%";
+    msg.textContent = m.error || (m.lost ? `Le disque choisi n'est pas branché (${m.lost}). Branche-le puis relance Moby.` : m.status); msg.style.color = m.error || m.lost ? "var(--bad)" : "var(--accent-ink)";
+  }
+  box.update = draw;
+  call("models_place").then((m) => m && draw(m));
+  return box;
+}
+
 /* ---- Paramètres */
 PAGES.settings = (root) => {
   root.appendChild(el("div", {class: "head"}, el("div", null, el("h1", {text: "Paramètres"}), el("p", {class: "sub", text: "Dossiers, navigateur, mises à jour."}))));
@@ -1064,6 +1089,7 @@ PAGES.settings = (root) => {
         field("Téléchargements en même temps", seg([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], s.max_parallel, (v) => save({max_parallel: Number(v)})))),
       toggle("Ouvrir le dossier à la fin d'un téléchargement", s.open_folder, (v) => save({open_folder: v})),
       toggle("Accepter les playlists entières quand je colle un lien", s.allow_playlist, (v) => save({allow_playlist: v}))),
+    placeCard(),
     el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Apparence"}),
       field("Thème", seg([["auto", "Comme Windows / macOS"], ["light", "Clair"], ["dark", "Sombre"]], BOOT.theme || "auto",
         async (v) => { BOOT.theme = await call("set_theme", v) || v; applyTheme(); go("settings"); }))),
@@ -1088,7 +1114,9 @@ PAGES.settings = (root) => {
   }
   loadLog();
   let rev = -1;
+  const place = root.children[2];
   return {update: (st) => {
+    if (place.update && st.models) place.update(st.models);
     env.textContent = "";
     const e = st.env;
     for (const [k, v] of [["yt-dlp", e.ytdlp || "absent"], ["FFmpeg", e.ffmpeg || "absent"], ["Node.js", e.node ? "présent" : "absent (facultatif)"],
@@ -1131,7 +1159,7 @@ PAGES.fam = (root, fid) => {
 
 function fieldVisible(f, o) {
   if (!f.show) return true;
-  return Object.entries(f.show).every(([k, v]) => Array.isArray(v) ? v.includes(String(o[k])) : String(o[k]) === String(v));
+  return Object.entries(f.show).every(([k, v]) => v === "*" ? !!o[k] : Array.isArray(v) ? v.includes(String(o[k])) : String(o[k]) === String(v));
 }
 
 PAGES.tool = (root, tid) => {
@@ -1166,13 +1194,14 @@ PAGES.tool = (root, tid) => {
   const clearB = btn("Vider", {cls: "sm", icon: "trash"}, () => { S.files = []; drawFiles(); });
   const filesCard = el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"},
     el("h2", {text: isFolder ? "Dossier" : "Fichiers"}), countTxt, el("div", {class: "spacer"}), clearB), list);
-  const leftCol = el("div", {class: "col", style: "gap:18px"}, drop, filesCard, info);
+  const recC = tid === "voice_convert" ? recorder((r) => { addFiles([r.path]); toast("Prise ajoutée."); }) : null;
+  const leftCol = el("div", {class: "col", style: "gap:18px"}, drop, recC ? el("div", {class: "card col"}, el("h2", {text: "Ou enregistre-toi"}), recC) : null, filesCard, info);
 
   function addFiles(paths) {
     if (!t.multi || isFolder) S.files = [];
     for (const p of paths) if (!S.files.includes(p)) S.files.push(p);
     if (!t.multi) S.files = S.files.slice(-1);
-    drawFiles(); inspect(); preview();
+    drawFiles(); inspect(); preview(); if (t.fields.some((f) => f.type === "tracks")) drawFields();
   }
   const ordered = !t.per_file;
   function drawFiles() {
@@ -1189,7 +1218,7 @@ PAGES.tool = (root, tid) => {
         tools.append(btn("", {cls: "sm iconbtn ghost", icon: "up", title: "Monter", disabled: i === 0}, () => { S.files.splice(i - 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }),
           btn("", {cls: "sm iconbtn ghost", icon: "down", title: "Descendre", disabled: i === S.files.length - 1}, () => { S.files.splice(i + 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }));
       }
-      tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawFiles(); inspect(); preview(); }));
+      tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawFiles(); inspect(); preview(); if (t.fields.some((f) => f.type === "tracks")) drawFields(); }));
       const row = el("div", {class: "li" + (i === S.sel && t.has_inspect && S.files.length > 1 ? " sel" : ""), title: p}, b,
         el("div", {class: "grow"}, el("b", {text: (ordered && S.files.length > 1 ? `${i + 1}. ` : "") + name}),
           el("span", {text: isFolder ? p : (FINFO[p] || "Lecture…")})), tools);
@@ -1229,6 +1258,9 @@ PAGES.tool = (root, tid) => {
       if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
       else if (f.type === "select") c = select(f.options, v, set);
       else if (f.type === "toggle") { form.appendChild(toggle(f.label, v, set)); continue; }
+      else if (f.type === "range") { form.appendChild(rangeField(f, v, (x) => { S.opts[f.key] = x; preview(); remember(); })); continue; }
+      else if (f.type === "tracks") { form.appendChild(field(f.label, tracksEl(f))); continue; }
+      else if (f.type === "voice") c = voicePicker(() => S.opts[f.key], (x) => { S.opts[f.key] = x; remember(); });
       else if (f.type === "number") {
         const inp = el("input", {class: "input", type: "number", min: f.min, max: f.max, step: f.step || 1, value: v, style: "width:140px"});
         inp.addEventListener("input", () => { S.opts[f.key] = inp.value; preview(); remember(); });
@@ -1239,27 +1271,67 @@ PAGES.tool = (root, tid) => {
         c = el("div", {class: "row"}, inp, el("span", {class: "muted small", text: v}));
         inp.addEventListener("input", () => { c.lastChild.textContent = inp.value; });
       } else if (f.type === "file" || f.type === "dir") {
-        const name = el("span", {class: "grow", style: "font-weight:600;word-break:break-all", text: v ? v.split(/[\\/]/).pop() || v : (f.type === "dir" ? "À côté des fichiers d'origine" : "Aucun")});
-        c = el("div", {class: "row"}, name, btn("Choisir…", {cls: "sm", icon: "folder"}, async () => { const p = await call("tool_pick_field", tid, f.key); if (p) set(p); }),
-          v ? btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => set("")) : null);
+        const name = el("span", {class: "grow", style: "font-weight:600;word-break:break-all", text: v ? v.split(/[\\/]/).pop() || v : (f.empty || (f.type === "dir" ? "À côté des fichiers d'origine" : "Aucun"))});
+        c = el("div", {class: "row"}, name, btn("Choisir…", {cls: "sm", icon: "folder"}, async () => { const p = await call("tool_pick_field", tid, f.key); if (p) { set(p); drawFields(); } }),
+          v ? btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { set(""); drawFields(); }) : null);
       } else if (f.type === "textarea") {
         c = el("textarea", {class: "input", rows: 3, placeholder: f.placeholder || "", style: "height:auto;padding:12px 14px;resize:vertical"});
-        c.value = v || ""; c.addEventListener("input", () => { S.opts[f.key] = c.value; remember(); });
+        c.value = v || ""; c.addEventListener("input", () => { S.opts[f.key] = c.value; preview(); remember(); });
       } else {
         c = el("input", {class: "input", type: f.type === "password" ? "password" : "text", placeholder: f.placeholder || "", value: v || "", autocomplete: "off"});
         c.addEventListener("input", () => { S.opts[f.key] = c.value; preview(); if (f.type !== "password") remember(); });
       }
-      form.appendChild(field(f.label, c));
+      if (f.fill === "wifi") c = wifiField(c);
+      form.appendChild(field(f.label, c, f.hint ? el("span", {class: "muted small", text: f.hint}) : null));
     }
+  }
+  // Wi-Fi de ce PC : rempli tout seul s'il est connecté, sinon choix parmi les réseaux connus
+  function wifiField(inp) {
+    const sel = el("div"), box = el("div", {class: "col", style: "gap:8px"}, inp, sel);
+    const fill = async (name, force) => {
+      const w = await call("wifi_here", name || ""); if (!w) return;
+      S.wifi = w;
+      if (w.ssid && (force || !S.opts.ssid || (w.ssid === S.opts.ssid && !S.opts.wpw && w.password))) { S.opts.ssid = w.ssid; S.opts.wpw = w.password; drawFields(); preview(); if (force) toast(`Wi-Fi « ${w.ssid} » rempli.`); }
+      else { if (force && w.text) toast(w.text, true); tools(); }
+    };
+    const tools = () => {
+      const w = S.wifi || {known: [], text: ""}; sel.textContent = "";
+      sel.appendChild(el("div", {class: "row"}, btn("Le Wi-Fi de ce PC", {cls: "sm", icon: "retry"}, () => fill("", true)),
+        w.known.length ? select([["", "Réseaux déjà enregistrés…"], ...w.known.map((k) => [k, k])], "", (k) => { if (k) fill(k, true); }) : null));
+      if (w.text && !S.opts.ssid) sel.appendChild(el("span", {class: "muted small", text: w.text}));
+    };
+    tools(); if (!S.wifi) { S.wifi = {known: [], text: "Je regarde à quel Wi-Fi ce PC est connecté…"}; tools(); fill(S.opts.ssid && !S.opts.wpw ? S.opts.ssid : ""); }
+    return box;
+  }
+  // mixage : rôle, volume et place de chaque piste
+  function tracksEl(f) {
+    const box = el("div", {class: "col", style: "gap:8px"});
+    const val = S.opts[f.key] && typeof S.opts[f.key] === "object" ? S.opts[f.key] : (S.opts[f.key] = {});
+    if (S.files.length < 2) { box.appendChild(el("p", {class: "muted", style: "margin:0", text: "Ajoute au moins deux pistes : leur rôle sera deviné d'après leur nom."})); return box; }
+    const miss = S.files.filter((p) => !val[p] || !val[p].role);
+    if (miss.length) { call("mix_roles", S.files).then((g) => { if (!g) return; for (const p of S.files) if (!val[p] || !val[p].role) val[p] = Object.assign({gain: 0, pan: null, mute: false}, val[p], {role: g[p] || "inst"}); drawFields(); }); return box; }
+    for (const p of S.files) {
+      const q = val[p];
+      const g = el("input", {class: "input sm", type: "number", min: -24, max: 24, step: 0.5, value: q.gain || 0, title: "Volume en plus ou en moins (dB)", style: "width:64px;flex:none"}); g.addEventListener("input", () => { q.gain = Number(g.value) || 0; });
+      const pan = select([["", "Place auto"], ["-100", "Gauche"], ["-50", "Un peu à gauche"], ["0", "Centre"], ["50", "Un peu à droite"], ["100", "Droite"]], q.pan === null || q.pan === undefined ? "" : q.pan, (v) => { q.pan = v === "" ? null : Number(v); }); pan.classList.add("sm");
+      const role = select(f.roles, q.role, (v) => { q.role = v; }); role.classList.add("sm");
+      box.appendChild(el("div", {class: "track" + (q.mute ? " off" : "")}, el("b", {text: p.split(/[\\/]/).pop(), title: p}), el("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"}, role, g, el("span", {class: "muted small", text: "dB"}), pan,
+        btn("", {cls: "sm iconbtn ghost", icon: q.mute ? "mute" : "speaker", title: q.mute ? "Piste coupée : cliquer pour la remettre" : "Couper cette piste"}, () => { q.mute = !q.mute; drawFields(); }))));
+    }
+    return box;
   }
   let pt = null;
   function preview() {
     if (!t.has_preview) return;
     clearTimeout(pt);
     pt = setTimeout(async () => {
-      prevBox.textContent = "";
-      if (!S.files.length) return;
+      if (!S.files.length && !optional) { prevBox.textContent = ""; return; }
+      const turn = preview.n = (preview.n || 0) + 1;
       const r = await call("tool_preview", tid, S.files, S.opts);
+      if (turn !== preview.n) return;
+      prevBox.textContent = "";
+      if (r && r.image) prevBox.append(el("img", {class: "qrprev", src: r.image, alt: "Aperçu"}), el("p", {class: "small", style: "margin:0;text-align:center;color:" + (r.bad ? "var(--bad)" : "var(--ok)"), text: r.caption}));
+      else if (r && r.hint) prevBox.appendChild(el("p", {class: "muted small", style: "margin:0", text: r.hint}));
       if (r && r.rows) prevBox.appendChild(tableEl({title: "Aperçu", head: r.head, rows: r.rows}));
       else if (r && r.error) prevBox.appendChild(el("p", {class: "small", style: "color:var(--bad)", text: r.error}));
     }, 250);
@@ -1285,8 +1357,10 @@ PAGES.tool = (root, tid) => {
     el("div", {class: "row"}, runB, t.kind === "files" && t.per_file ? btn("Surveiller un dossier", {cls: "ghost", icon: "folder", title: "Chaque fichier qui arrive dans ce dossier passera dans cet outil avec ces réglages"},
       async () => { const r = await call("watch_add", tid, S.opts); if (r && r.ok) toast("Dossier surveillé : " + r.folder.split(/[\\/]/).pop() + ". Les résultats iront dans « Moby »."); else if (r && r.text) toast(r.text, true); }) : null), jobBox, result);
   if (!t.fields.length) right.firstChild.textContent = t.name;
-  const showFiles = () => { const on = !optional || S.opts.mode === "read"; leftCol.classList.toggle("hidden", !on); grid.classList.toggle("single", !on); };
-  const grid = el("div", {class: "grid2 toolgrid"}, leftCol, right);
+  const side = tid === "qr" ? el("div", {class: "card col sticky", style: "gap:16px;align-self:start"}, el("h2", {text: "Aperçu"}), prevBox, runB.parentNode, jobBox, result) : null;
+  if (["mastering", "mixage"].includes(tid)) leftCol.appendChild(el("div", {class: "card col respane", style: "gap:12px"}, jobBox, result));
+  const showFiles = () => { const on = !optional || S.opts.mode === "read"; leftCol.classList.toggle("hidden", !on); grid.classList.toggle("single", !on && !side); if (side) { side.firstChild.classList.toggle("hidden", on); grid.classList.toggle("three", on); } };
+  const grid = el("div", {class: "grid2 toolgrid"}, leftCol, right, side);
   root.appendChild(grid);
   drawFiles(); drawFields(); inspect(); preview(); showFiles();
   const oldDraw = drawFields;
@@ -1302,6 +1376,7 @@ PAGES.tool = (root, tid) => {
       const ta = el("textarea", {class: "input", rows: 8, style: "height:auto;padding:12px;font-size:14px;line-height:1.5", readonly: true}); ta.value = r.text;
       card.append(ta, el("div", {class: "row"}, btn("Copier le texte", {cls: "primary sm", icon: "copy"}, () => { call("clipboard_copy", r.text); toast("Texte copié"); })));
     }
+    if (r.listen && r.listen.tracks.length) card.appendChild(listenCard(r.listen));
     for (const tb of r.tables) card.appendChild(tableEl(tb));
     if (COMPARE_TOOLS.includes(tid) && r.outputs.length && r.state === "done") {
       const cmpBox = el("div", {class: "col", style: "gap:8px"});
@@ -1333,6 +1408,7 @@ PAGES.tool = (root, tid) => {
     if (card.children.length) result.appendChild(card);
   }
   return {
+    leave: () => { if (recC) recC.leave(); },
     update: (st) => {
       showFiles();
       if (needs) needs.refresh();
@@ -1351,7 +1427,7 @@ PAGES.tool = (root, tid) => {
 };
 
 function tableEl(tb) {
-  const box = el("div", {class: "tbl"});
+  const box = el("div", {class: "tbl" + (tb.head && tb.head.length ? "" : " notes")});
   if (tb.title) box.appendChild(el("div", {class: "tbl-t", text: tb.title}));
   const table = el("table");
   if (tb.head && tb.head.length) table.appendChild(el("thead", null, el("tr", null, tb.head.map((h) => el("th", {text: h})))));
@@ -1362,7 +1438,7 @@ function tableEl(tb) {
 
 
 /* ---------------------------------------------------------------- modèles d'IA requis par un outil */
-function needsBanner(tid) {
+function needsBanner(tid, why) {
   const box = el("div", {class: "col hidden", style: "gap:10px"});
   let key = "";
   box.refresh = async (force) => {
@@ -1381,7 +1457,7 @@ function needsBanner(tid) {
         : btn(`Installer (${x.size >= 1000 ? (x.size / 1000).toFixed(1).replace(".", ",") + " Go" : x.size + " Mo"})`, {cls: "primary sm", icon: "download"},
             async () => { await call("ia_install", [x.install]); poll(); setTimeout(() => box.refresh(true), 400); });
       box.appendChild(el("div", {class: "needs"}, ic, el("div", {class: "grow"}, el("b", {text: x.label}),
-        el("span", {text: "Cet outil en a besoin. Il se télécharge une seule fois, puis tout se passe sur ton ordinateur."})), right));
+        el("span", {text: why || "Cet outil en a besoin. Il se télécharge une seule fois, puis tout se passe sur ton ordinateur."})), right));
     }
   };
   box.refresh(true);
@@ -2021,6 +2097,353 @@ PAGES.watch = (root) => {
   return {};
 };
 
+/* ---------------------------------------------------------------- sons : un seul lecteur à la fois */
+const PLAYER = {a: null, b: null};
+function stopSound() {
+  if (PLAYER.a) { PLAYER.a.pause(); PLAYER.a = null; }
+  if (PLAYER.b) { playIcon(PLAYER.b, false); PLAYER.b = null; }
+}
+function playIcon(b, on) { const s = b.querySelector("svg"); if (s) b.replaceChild(icon(on ? "stopsq" : "resume", 15), s); }
+function playBtn(url, label, cls) {
+  const b = btn(label || "", {cls: "sm " + (label ? "" : "iconbtn ") + (cls || ""), icon: "resume", size: 15, title: "Écouter"}, (e) => {
+    e.stopPropagation();
+    const was = PLAYER.b === b;
+    stopSound();
+    if (was) return;
+    const a = new Audio(typeof url === "function" ? url() : url);
+    PLAYER.a = a; PLAYER.b = b; playIcon(b, true);
+    a.addEventListener("ended", () => { if (PLAYER.a === a) stopSound(); });
+    a.play().catch(() => { if (PLAYER.a === a) { stopSound(); toast("Lecture impossible.", true); } });
+  });
+  return b;
+}
+const clock = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+/* ---- comparer avant / après / référence, au même volume, sans coupure */
+function listenCard(L) {
+  stopSound();
+  const A = L.tracks.map((t) => { const a = new Audio(t.url); a.preload = "auto"; return a; });
+  let cur = Math.min(1, A.length - 1), on = false, raf = 0;
+  const bar = el("input", {type: "range", min: 0, max: 1000, value: 0, class: "seek", "aria-label": "Position"});
+  const time = el("span", {class: "muted small", style: "min-width:88px;text-align:right;font-variant-numeric:tabular-nums"});
+  const play = btn("", {cls: "primary iconbtn", icon: "resume", title: "Lecture"}, () => on ? pause() : start());
+  const tabs = seg(L.tracks.map((t, i) => [i, t.label]), cur, (i) => {
+    i = Number(i);
+    const same = i < L.sync && cur < L.sync;
+    if (!same && on) A[cur].pause();
+    if (same) A[i].currentTime = A[cur].currentTime;
+    cur = i; vol(); if (on) start(); else tick();
+  });
+  function vol() { A.forEach((a, i) => { a.volume = i === cur ? 1 : 0; }); }
+  function start() {
+    stopSound(); on = true; vol();
+    A.forEach((a, i) => { if (i === cur || (i < L.sync && cur < L.sync)) { if (i !== cur) a.currentTime = A[cur].currentTime; a.play().catch(() => {}); } else a.pause(); });
+    playIcon(play, true); cancelAnimationFrame(raf); loop();
+  }
+  function pause() { on = false; A.forEach((a) => a.pause()); playIcon(play, false); }
+  function tick() { const a = A[cur], d = a.duration || 0; if (d) { bar.value = 1000 * a.currentTime / d; bar.style.setProperty("--p", bar.value / 10 + "%"); } time.textContent = clock(a.currentTime) + " / " + clock(d); if (on && a.ended) pause(); }
+  function loop() { tick(); if (!document.body.contains(bar)) return pause(); if (on) raf = requestAnimationFrame(loop); }
+  bar.addEventListener("input", () => { const a = A[cur], t = bar.value / 1000 * (a.duration || 0); A.forEach((x, i) => { if (i === cur || (i < L.sync && cur < L.sync)) x.currentTime = t; }); tick(); });
+  A.forEach((a) => a.addEventListener("loadedmetadata", tick));
+  const box = el("div", {class: "col listen", style: "gap:12px"}, el("div", {class: "tbl-t", text: "Écouter et comparer (même volume partout)"}), tabs,
+    el("div", {class: "row", style: "flex-wrap:nowrap"}, play, bar, time));
+  if (L.curves.length) box.appendChild(curvesEl(L));
+  return box;
+}
+function curvesEl(L) {
+  const W = 640, H = 190, l = 30, b = 20, x0 = Math.log(25), x1 = Math.log(18000);
+  const X = (f) => l + (Math.log(f) - x0) / (x1 - x0) * (W - l - 6), lo = -36, hi = 18, Y = (v) => 8 + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * (H - b - 8);
+  const s = svgEl("svg", {viewBox: `0 0 ${W} ${H}`, class: "curves", role: "img", "aria-label": "Équilibre des fréquences"});
+  for (const [f, t] of [[50, "50"], [100, "100"], [250, "250"], [500, "500"], [1000, "1k"], [2500, "2,5k"], [5000, "5k"], [10000, "10k"]]) {
+    s.appendChild(svgEl("line", {x1: X(f), x2: X(f), y1: 8, y2: H - b, class: "grid"}));
+    const g = svgEl("text", {x: X(f), y: H - 6, "text-anchor": "middle"}); g.textContent = t; s.appendChild(g);
+  }
+  for (const v of [-30, -15, 0, 15]) { s.appendChild(svgEl("line", {x1: l, x2: W - 6, y1: Y(v), y2: Y(v), class: "grid"})); const g = svgEl("text", {x: l - 5, y: Y(v) + 3, "text-anchor": "end"}); g.textContent = v; s.appendChild(g); }
+  const cls = ["c-a", "c-b", "c-r"], leg = el("div", {class: "row small", style: "gap:16px"});
+  [0, 2, 1].forEach((i) => {
+    const c = L.curves[i]; if (!c) return;
+    s.appendChild(svgEl("path", {class: "cv " + cls[i], d: L.freqs.map((f, k) => f < 25 || f > 18000 ? "" : `${X(f).toFixed(1)},${Y(c.v[k]).toFixed(1)}`).filter(Boolean).map((p, k) => (k ? "L" : "M") + p).join("")}));
+  });
+  L.curves.forEach((c, i) => leg.appendChild(el("span", {class: "lg " + cls[i]}, el("i"), c.label)));
+  return el("div", {class: "col", style: "gap:6px"}, el("div", {class: "tbl-t", text: "Équilibre des fréquences (dB)"}), s, leg);
+}
+
+/* ---- curseur de réglage */
+function rangeField(f, v, onchange) {
+  const out = el("output", {text: String(v).replace(".", ",")});
+  const inp = el("input", {type: "range", min: f.min, max: f.max, step: f.step || 1, value: v, "aria-label": f.label});
+  const fill = () => inp.style.setProperty("--p", 100 * (inp.value - f.min) / (f.max - f.min) + "%"); fill();
+  inp.addEventListener("input", () => { fill(); out.textContent = inp.value.replace(".", ","); onchange(Number(inp.value)); });
+  return el("div", {class: "col", style: "gap:2px"}, el("div", {class: "slider"}, el("label", {text: f.label}), out, inp), f.hint ? el("span", {class: "muted small", text: f.hint}) : null);
+}
+
+/* ---- prise de voix au micro */
+function recorder(onDone, text) {
+  let on = false, t = null, mic = SAVED.mic || "";
+  const lv = el("div", {class: "vu"}, el("i")), secs = el("b", {text: "0:00", style: "font-variant-numeric:tabular-nums"});
+  const mics = el("div"), box = el("div", {class: "col", style: "gap:12px"});
+  const b = btn("Enregistrer", {cls: "primary", icon: "mic"}, async () => {
+    if (!on) {
+      stopSound(); b.disabled = true;
+      const r = await call("voice_rec", "start", mic); b.disabled = false;
+      if (!r || !r.ok) return toast((r && r.text) || "Micro indisponible.", true);
+      on = true; box.classList.add("recon"); b.lastChild.textContent = "Arrêter"; b.classList.add("recbtn");
+      t = setInterval(async () => { const s = await call("voice_rec", "level"); if (!on || !s) return; lv.firstChild.style.width = Math.round(s.level * 100) + "%"; secs.textContent = clock(s.secs); }, 120);
+    } else {
+      reset(); const r = await call("voice_rec", "stop");
+      if (r && r.ok) onDone(r); else toast((r && r.text) || "Rien n'a été enregistré.", true);
+    }
+  });
+  function reset() { on = false; clearInterval(t); box.classList.remove("recon"); b.lastChild.textContent = "Enregistrer"; b.classList.remove("recbtn"); lv.firstChild.style.width = "0"; }
+  box.leave = () => { if (on) { reset(); call("voice_rec", "cancel"); } };
+  call("voice_mics").then((m) => { if (m && m.length) { if (!m.includes(mic)) mic = m[0]; mics.appendChild(select(m.map((x) => [x, x]), mic, (v) => { mic = SAVED.mic = v; })); } else mics.appendChild(el("span", {class: "muted", text: "Aucun micro trouvé."})); });
+  if (text) box.appendChild(el("div", {class: "readme"}, el("span", {class: "muted small", text: "À lire à voix haute, en y mettant de l'intention (ou dis ce que tu veux) :"}), el("p", {text})));
+  box.append(field("Micro", mics), el("div", {class: "row", style: "flex-wrap:nowrap"}, b, lv, secs));
+  return box;
+}
+
+/* ---- choix d'une voix (cartes) */
+function voicePicker(get, set, after) {
+  const box = el("div", {class: "col", style: "gap:8px"});
+  box.load = async () => {
+    const vs = await call("voice_list") || [];
+    box.textContent = "";
+    if (vs.length && !vs.some((v) => v.id === get())) set(vs[0].id);
+    for (const v of vs) {
+      const c = el("div", {class: "vcard" + (v.id === get() ? " on" : ""), tabindex: "0", role: "radio", "aria-checked": v.id === get() ? "true" : "false"}, playBtn(v.url),
+        el("div", {class: "grow"}, el("b", {text: v.name}), el("span", {text: v.kind === "clone" ? "Voix clonée" + (v.info ? " · " + v.info : "") : v.desc || "Voix créée"})));
+      const pick = () => { set(v.id); for (const x of box.querySelectorAll(".vcard")) x.classList.toggle("on", x === c); if (after) after(); };
+      c.addEventListener("click", pick); c.addEventListener("keydown", (e) => { if (e.key === "Enter") pick(); });
+      box.appendChild(c);
+    }
+    if (!vs.length) box.appendChild(el("p", {class: "muted", style: "margin:0", text: "Tu n'as pas encore de voix : crée la première, c'est l'affaire d'une minute."}));
+    box.appendChild(el("div", {class: "row"}, btn(vs.length ? "Nouvelle voix" : "Créer ma première voix", {cls: vs.length ? "sm" : "primary", icon: "plus"}, () => go("voices"))));
+  };
+  box.load();
+  return box;
+}
+
+/* ---------------------------------------------------------------- Voix off */
+function pageHead(fam, title, sub, ic, right) {
+  const dot = el("div", {class: "ticon", style: "background:" + famColor(fam)}); dot.appendChild(icon(ic, 22));
+  return el("div", {class: "head"}, el("div", {class: "row", style: "gap:14px"}, dot, el("div", null, el("h1", {text: title}), el("p", {class: "sub", text: sub}))), right);
+}
+PAGES.voice = (root) => {
+  const T = TOOL.voice_over, V = BOOT.voice;
+  const S = SAVED.voice || (SAVED.voice = {opts: Object.assign({}, (BOOT.tool_last || {}).voice_over || {}), job: null, shown: null});
+  for (const f of T.fields) if (!(f.key in S.opts)) S.opts[f.key] = f.default;
+  let rt = null;
+  const remember = () => { clearTimeout(rt); rt = setTimeout(() => call("tool_remember", "voice_over", S.opts), 900); };
+  root.appendChild(pageHead("audio", "Voix off IA", "Écris, choisis une voix, ajoute les émotions dans le texte. Tout se passe sur ton ordinateur.", "mic", btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio"))));
+  const needs = needsBanner("voice_over"); root.appendChild(needs);
+  const ta = el("textarea", {class: "input script", rows: 13, placeholder: "Écris ou colle ton texte ici.\n\n[sérieux] Il est trois heures du matin.\n[chuchoté] Et quelqu'un vient d'ouvrir la porte… [pause 1s]\n[joyeux] C'était le chat ! [rire]"});
+  ta.value = S.opts.text || "";
+  const count = el("span", {class: "muted small"});
+  const stat = () => {
+    const n = ta.value.replace(/\[[^\]]*\]/g, "").trim().length, s = Math.round(n / 14.5);
+    count.textContent = n ? `${n} caractères · environ ${s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0")} de voix` : "Les tons s'appliquent jusqu'au ton suivant.";
+  };
+  ta.addEventListener("input", () => { S.opts.text = ta.value; stat(); remember(); }); stat();
+  const insert = (w) => {
+    const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value, pre = v.slice(0, a), post = v.slice(b);
+    const t = (pre && !/\s$/.test(pre) ? " " : "") + `[${w}]` + (/^\s/.test(post) ? "" : " ");
+    ta.value = pre + t + v.slice(a, b) + post; ta.focus(); ta.selectionStart = ta.selectionEnd = (pre + t).length; ta.dispatchEvent(new Event("input"));
+  };
+  const chips = (list, cls) => el("div", {class: "chips"}, list.map((w) => { const c = el("button", {type: "button", class: "chip " + cls, text: w}); c.addEventListener("click", () => insert(w)); return c; }));
+  const left = el("div", {class: "card col", style: "gap:14px;align-self:start"}, el("div", {class: "row"}, el("h2", {text: "Texte"}), el("div", {class: "spacer"}), count), ta,
+    el("div", {class: "col", style: "gap:6px"}, el("div", {class: "label", text: "Ton (clique pour l'insérer)"}), chips(V.emotions, "emo"),
+      el("span", {class: "muted small", text: "Tu peux aussi écrire le tien entre crochets : [ton : désabusé, un peu moqueur]"})),
+    el("div", {class: "col", style: "gap:6px"}, el("div", {class: "label", text: "Bruits et pauses"}), chips([...V.sounds, "pause 1s"], "snd")));
+  const form = optsForm(T.fields.filter((f) => !["text", "voice", "name"].includes(f.key)), S.opts, remember);
+  form.addEventListener("input", remember);
+  const name = el("input", {class: "input", placeholder: "Facultatif", value: S.opts.name || ""}); name.addEventListener("input", () => { S.opts.name = name.value; });
+  const dirT = el("span", {class: "grow", style: "font-weight:600;word-break:break-all", text: S.opts._dir || "Dossier « Voix off » dans tes téléchargements"});
+  const jobBox = el("div", {class: "tasks"});
+  const goB = btn("Générer la voix off", {cls: "primary", icon: "mic"}, async () => {
+    if (!ta.value.trim()) return toast("Écris d'abord le texte à lire.", true);
+    if (!S.opts.voice) return toast("Choisis d'abord une voix.", true);
+    goB.disabled = true; const r = await call("tool_start", "voice_over", [], S.opts); goB.disabled = false;
+    if (r && r.ok) { S.job = r.job; S.shown = null; stopSound(); poll(); } else if (r) toast(r.text, true);
+  });
+  const more = el("details", {class: "more"}, el("summary", {text: "Réglages"}), el("div", {class: "col", style: "gap:16px;padding-top:14px"}, form, field("Nom du fichier", name),
+    field("Dossier de sortie", el("div", {class: "row"}, dirT, btn("Choisir…", {cls: "sm", icon: "folder"}, async () => { const d = await call("tool_pick_field", "voice_over", "_dir"); if (d) { S.opts._dir = d; dirT.textContent = d; } })))));
+  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Voix"}), voicePicker(() => S.opts.voice, (v) => { S.opts.voice = v; remember(); }), more, el("div", {class: "row"}, goB), jobBox);
+  root.appendChild(el("div", {class: "grid2 toolgrid"}, left, right));
+  const res = el("div"); root.appendChild(res);
+  async function show(jid) {
+    const r = await call("voice_speech", jid);
+    res.textContent = "";
+    if (!r) return;
+    const list = el("div", {class: "col", style: "gap:4px"});
+    r.parts.forEach((p, i) => {
+      const inp = el("textarea", {class: "input line", rows: 1}); inp.value = p.text;
+      const fit = () => { inp.style.height = "auto"; inp.style.height = Math.max(40, inp.scrollHeight + 3) + "px"; };
+      inp.addEventListener("input", fit); setTimeout(fit, 0);
+      const known = V.emotions.includes(p.emo || "neutre");
+      const emo = select([...(known ? [] : [[p.emo, p.emo]]), ...V.emotions.map((e) => [e, e])], p.emo || "neutre", () => {});
+      const redo = btn("Refaire", {cls: "sm", icon: "retry", title: "Nouvelle prise de cette réplique, avec le texte et le ton affichés"}, async () => {
+        redo.disabled = true; stopSound();
+        const q = await call("tool_start", "voice_redo", [], {project: r.project, i, text: inp.value, emo: emo.value});
+        if (q && q.ok) { S.job = q.job; S.shown = null; poll(); } else { redo.disabled = false; if (q) toast(q.text, true); }
+      });
+      list.appendChild(el("div", {class: "take" + (p.warn ? " warn" : "")}, playBtn(p.url), el("span", {class: "muted small tc", text: clock(p.start)}), el("div", {class: "grow"}, inp, p.warn ? el("span", {class: "small wtxt", text: p.warn}) : null), emo, redo));
+    });
+    res.appendChild(el("div", {class: "card col", style: "gap:14px"}, el("div", {class: "row"}, el("h2", {text: r.name}), el("div", {class: "spacer"}), playBtn(r.url, "Tout écouter", "primary"),
+      btn("Afficher dans le dossier", {cls: "sm", icon: "folder"}, () => call("reveal", r.path))),
+      el("p", {class: "muted", style: "margin:0", text: "Une réplique ne te plaît pas ? Change son texte ou son ton, puis « Refaire » : le fichier final est mis à jour tout seul."}), list));
+  }
+  if (S.job && S.shown) show(S.job);
+  return {leave: stopSound, update: (st) => {
+    needs.refresh();
+    jobBox.textContent = "";
+    for (const x of st.tasks.filter((t) => ["voice_over", "voice_redo"].includes(t.tool) && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
+    const cur = S.job && st.tasks.find((x) => x.job === S.job);
+    if (cur && cur.state !== S.shown && ["done", "error", "cancelled"].includes(cur.state)) {
+      S.shown = cur.state;
+      if (cur.state === "done") { toast(cur.status); show(S.job); }
+      else for (const b of res.querySelectorAll(".take button")) b.disabled = false;
+    }
+  }};
+};
+
+/* ---------------------------------------------------------------- Mes voix */
+PAGES.voices = (root) => {
+  const V = BOOT.voice, S = SAVED.voices || (SAVED.voices = {tab: "design", o: {sample: V.sample}, job: null, shown: null, clone: {name: "", clean: false, consent: false}, file: null});
+  root.appendChild(pageHead("audio", "Mes voix", "Décris une voix imaginaire, ou clone la tienne. Elles restent sur ton ordinateur.", "mic", el("div", {class: "row"}, btn("Voix off", {cls: "sm", icon: "mic"}, () => go("voice")), btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio")))));
+  const needs = needsBanner("voice_clone"); root.appendChild(needs);
+  const list = el("div", {class: "col", style: "gap:8px"}), make = el("div", {class: "col", style: "gap:16px"}), jobBox = el("div", {class: "tasks"}), takes = el("div", {class: "col", style: "gap:10px"});
+  let rec = null;
+  async function load() {
+    const vs = await call("voice_list") || [];
+    list.textContent = "";
+    if (!vs.length) list.appendChild(el("div", {class: "empty", text: "Aucune voix pour l'instant."}));
+    for (const v of vs) {
+      const n = el("input", {class: "input sm vname", value: v.name, maxlength: 40, "aria-label": "Nom de la voix"});
+      n.addEventListener("change", async () => { if (!await call("voice_rename", v.id, n.value)) n.value = v.name; else toast("Voix renommée."); });
+      list.appendChild(el("div", {class: "vcard"}, playBtn(v.url), el("div", {class: "grow"}, n, el("span", {text: v.kind === "clone" ? "Voix clonée" + (v.info ? " · " + v.info : "") : v.desc || "Voix créée"})),
+        btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer cette voix"}, async () => { if (confirmBox(`Supprimer la voix « ${v.name} » ?`)) { stopSound(); await call("voice_delete", v.id); load(); } })));
+    }
+  }
+  const run = async (tid, files, opts) => {
+    stopSound(); takes.textContent = "";
+    const r = await call("tool_start", tid, files, opts);
+    if (r && r.ok) { S.job = r.job; S.shown = null; poll(); } else if (r) toast(r.text, true);
+  };
+  function draw() {
+    if (rec) rec.leave(); rec = null;
+    make.textContent = "";
+    make.appendChild(seg([["design", "Décrire"], ["rec", "M'enregistrer"], ["file", "Depuis un fichier"]], S.tab, (v) => { S.tab = v; takes.textContent = ""; draw(); }));
+    if (S.tab === "design") {
+      const ta = el("textarea", {class: "input", rows: 3, style: "height:auto;padding:12px 14px;resize:vertical", placeholder: "Avec tes mots : accent allemand fort, grave mais pas trop, posée, un peu mystérieuse…"});
+      ta.value = S.o.desc || ""; ta.addEventListener("input", () => { S.o.desc = ta.value; });
+      make.appendChild(field("Description", ta));
+      for (const [k, l] of [["sexe", "Voix"], ["age", "Âge"], ["hauteur", "Hauteur"], ["timbre", "Timbre"], ["accent", "Accent"], ["debit", "Débit"]]) {
+        const s = seg(V.traits[k], S.o[k] || "", (v) => { S.o[k] = v; }); s.classList.add("wrap"); make.appendChild(field(l, s));
+      }
+      const sm = el("textarea", {class: "input", rows: 4, style: "height:auto;padding:12px 14px;resize:vertical"}); sm.value = S.o.sample; sm.addEventListener("input", () => { S.o.sample = sm.value; });
+      make.append(field("Phrase d'essai", sm), el("div", {class: "row"}, btn("Proposer trois voix", {cls: "primary", icon: "spark"}, () => run("voice_design", [], S.o))));
+      return;
+    }
+    const fileT = el("div");
+    const showFile = () => { fileT.textContent = ""; if (S.file) fileT.appendChild(el("div", {class: "row"}, S.file.url ? playBtn(S.file.url) : null, el("b", {class: "grow", text: S.file.name, style: "word-break:break-all"}), el("span", {class: "muted small", text: S.file.secs ? clock(S.file.secs) : ""}))); };
+    if (S.tab === "rec") { rec = recorder((r) => { S.file = r; showFile(); if (r.secs < 8) toast("C'est un peu court : 10 à 20 secondes donnent une meilleure ressemblance."); }, V.read); make.appendChild(rec); }
+    else make.append(el("p", {class: "muted", style: "margin:0", text: "Un son ou une vidéo où une seule personne parle, sans musique. Moby choisit tout seul le meilleur passage (10 à 20 secondes)."}),
+      el("div", {class: "row"}, btn("Choisir un fichier…", {cls: "", icon: "folder"}, async () => { const p = await call("tool_pick", "voice_clone"); if (p && p.length) { S.file = {path: p[0], name: p[0].split(/[\\/]/).pop()}; showFile(); } })));
+    const n = el("input", {class: "input", placeholder: "Ma voix", maxlength: 40, value: S.clone.name}); n.addEventListener("input", () => { S.clone.name = n.value; });
+    make.append(fileT, field("Nom de la voix", n), toggle("Nettoyer le bruit de fond", S.clone.clean, (v) => { S.clone.clean = v; }),
+      toggle("C'est ma voix, ou la personne est d'accord", S.clone.consent, (v) => { S.clone.consent = v; }),
+      el("div", {class: "row"}, btn("Créer la voix", {cls: "primary", icon: "check"}, () => S.file ? run("voice_clone", [S.file.path], S.clone) : toast(S.tab === "rec" ? "Enregistre-toi d'abord." : "Choisis d'abord un fichier.", true))));
+    showFile();
+  }
+  async function showTakes(jid) {
+    const r = await call("voice_takes", jid);
+    takes.textContent = "";
+    if (!r || !r.urls.length) return;
+    const name = el("input", {class: "input", placeholder: "Donne-lui un nom", maxlength: 40});
+    takes.append(el("div", {class: "tbl-t", text: "Laquelle te plaît ?"}), name);
+    r.urls.forEach((u, i) => takes.appendChild(el("div", {class: "vcard"}, playBtn(u), el("div", {class: "grow"}, el("b", {text: "Proposition " + (i + 1)}), el("span", {text: r.desc})),
+      btn("Garder", {cls: "sm primary", icon: "check"}, async () => { const v = await call("voice_keep", jid, i, name.value || "Voix " + (i + 1)); if (v) { toast("Voix enregistrée."); load(); } }))));
+  }
+  root.appendChild(el("div", {class: "grid2 toolgrid"}, el("div", {class: "card col", style: "gap:16px;align-self:start"}, el("h2", {text: "Nouvelle voix"}), make, jobBox, takes),
+    el("div", {class: "card col", style: "gap:14px;align-self:start"}, el("h2", {text: "Voix enregistrées"}), list)));
+  draw(); load();
+  if (S.job && S.shown === "done") showTakes(S.job);
+  return {leave: () => { stopSound(); if (rec) rec.leave(); }, drop: async (p) => { const ok = await call("tool_filter", "voice_clone", p); if (ok && ok.length) { S.tab = "file"; S.file = {path: ok[0], name: ok[0].split(/[\\/]/).pop()}; draw(); } else toast("Dépose un son ou une vidéo.", true); },
+    update: (st) => {
+      needs.refresh();
+      jobBox.textContent = "";
+      for (const x of st.tasks.filter((t) => ["voice_design", "voice_clone"].includes(t.tool) && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
+      const cur = S.job && st.tasks.find((x) => x.job === S.job);
+      if (cur && cur.state !== S.shown && ["done", "error", "cancelled"].includes(cur.state)) { S.shown = cur.state; if (cur.state === "done") { if (cur.tool === "voice_design") showTakes(S.job); else { toast(cur.status); S.file = null; draw(); load(); } } }
+    }};
+};
+
+/* ---------------------------------------------------------------- Dictée partout */
+PAGES.dictation = (root) => {
+  root.appendChild(pageHead("audio", "Dictée partout", "Tiens une touche, parle, relâche : le texte s'écrit là où est ton curseur, dans n'importe quel logiciel.", "mic", btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio"))));
+  const needs = needsBanner("dictation"); root.appendChild(needs);
+  const cardL = el("div", {class: "card col", style: "gap:18px;align-self:start"}), cardR = el("div", {class: "card col", style: "gap:12px;align-self:start"});
+  root.appendChild(el("div", {class: "grid2 toolgrid"}, cardL, cardR));
+  const state = el("span", {class: "pill wait"}), how = el("p", {style: "margin:0;font-size:16px;font-weight:600"}), hist = el("div", {class: "list"});
+  let D = null, seen = -1, vt = null;
+  const set = async (p) => { D = await call("dictee_set", p) || D; draw(); };
+  const cleanNeeds = needsBanner("dictation_clean", "Conseillé : il comprend les phrases reprises (« mardi, non pardon, mercredi »). Sans lui, Moby retire seulement les « euh », les tics et les mots répétés.");
+  const keyName = () => D.key_name || "la touche";
+  // choix libre de la touche : on écoute la prochaine combinaison tapée dans cette page
+  let grab = null;
+  const stopGrab = () => { if (grab) { document.removeEventListener("keydown", grab, true); grab = null; } };
+  function pickKey(b) {
+    if (grab) { stopGrab(); draw(); return; }
+    b.lastChild.textContent = "Appuie sur la touche…"; b.classList.add("primary");
+    grab = async (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === "Escape") { stopGrab(); draw(); return; }
+      if (["Shift", "Alt", "Meta", "AltGraph"].includes(e.key) || (e.key === "Control" && e.location !== 2)) return;
+      const key = e.key === "Control" ? "ctrl_r" : `c:${(e.ctrlKey ? 2 : 0) + (e.altKey ? 1 : 0) + (e.shiftKey ? 4 : 0)}:${e.keyCode}`;
+      stopGrab(); await set({key});
+      if (D.cfg.key !== key) toast("Cette touche sert déjà à écrire ou à un raccourci courant. Essaie F8, ou Ctrl + Espace.", "bad");
+    };
+    document.addEventListener("keydown", grab, true);
+  }
+  function draw() {
+    cardL.textContent = "";
+    if (!D.supported) { cardL.appendChild(el("p", {text: "La dictée partout fonctionne sous Windows pour l'instant. Elle arrivera sur Mac dans une prochaine version."})); return; }
+    const c = D.cfg;
+    how.textContent = c.mode === "hold" ? `Tiens « ${keyName()} », parle, puis relâche.` : `Appuie sur « ${keyName()} », parle, puis appuie encore.`;
+    const seg2 = (o, k) => { const s = seg(o, c[k], (v) => set({[k]: v})); s.classList.add("wrap"); return s; };
+    const voc = el("textarea", {class: "input", rows: 2, style: "height:auto;padding:12px 14px;resize:vertical", placeholder: "Volyma, Moby, DaVinci Resolve, façonnage, Pantone…"});
+    voc.value = c.vocab; voc.addEventListener("input", () => { clearTimeout(vt); vt = setTimeout(async () => { D = await call("dictee_set", {vocab: voc.value}) || D; }, 1200); });
+    cardL.append(el("div", {class: "row"}, toggle("Dictée activée", c.on, (v) => set({on: v})), el("div", {class: "spacer"}), state), how);
+    if (D.error) cardL.appendChild(el("p", {style: "margin:0;color:var(--bad);font-weight:600", text: D.error}));
+    const other = btn(BOOT.dictee.keys.some((k) => k[0] === c.key) ? "Une autre touche…" : D.key_name, {cls: "sm " + (BOOT.dictee.keys.some((k) => k[0] === c.key) ? "ghost" : "primary"), icon: "plus", title: "Clique, puis appuie sur la touche ou la combinaison voulue"}, () => pickKey(other));
+    const cleanBox = el("div", {class: "col", style: "gap:10px"}, toggle("Reformater : retirer les « euh », les répétitions et ce qui ne sert à rien", c.clean, (v) => set({clean: v})));
+    if (c.clean) { cleanBox.appendChild(cleanNeeds); if (D.clean_ready) cleanBox.appendChild(el("p", {class: "muted small", style: "margin:0", text: "Tes mots et ton ton sont gardés. Si le résultat s'éloigne de ce que tu as dit, Moby ne garde que les retraits sûrs. Le texte d'origine reste visible à droite."})); }
+    cardL.append(field("Touche", el("div", {class: "col", style: "gap:8px;align-items:flex-start"}, seg2(BOOT.dictee.keys, "key"), other)), field("Façon de faire", seg2([["hold", "Tenir pour parler"], ["toggle", "Appuyer pour commencer et finir"]], "mode")),
+      field("Micro", select([["", "Celui par défaut"], ...D.mics.map((m) => [m, m])], c.mic, (v) => set({mic: v}))), field("Langue parlée", select(BOOT.dictee.langs, c.lang, (v) => set({lang: v}))),
+      cleanBox, toggle("Seulement quand le curseur est dans une zone de texte", c.field, (v) => set({field: v})),
+      field("Mots à bien écrire (noms, marques, métier)", voc), toggle("Comprendre « à la ligne », « nouveau paragraphe », « ouvre les guillemets »", c.commands, (v) => set({commands: v})),
+      field("Écriture", seg2([["type", "Comme au clavier"], ["paste", "Par copier-coller"]], "insert")),
+      el("p", {class: "muted small", style: "margin:0", text: "Le point, le « ? » et le « ! » sont choisis d'après ta voix : mets le ton. Le micro n'est ouvert que pendant que tu parles, et rien n'est envoyé sur Internet. Moby doit rester ouvert (tu peux le réduire). Si un logiciel perd des lettres, passe en « Par copier-coller »."}));
+  }
+  const tryT = el("textarea", {class: "input", rows: 5, style: "height:auto;padding:12px 14px;resize:vertical", placeholder: "Clique ici, puis dicte pour essayer."});
+  cardR.append(el("h2", {text: "Essayer"}), tryT, el("h2", {text: "Dernières dictées", style: "margin-top:8px"}), hist, el("span", {class: "muted small", text: "Gardées en mémoire jusqu'à la fermeture de Moby, jamais sur le disque."}));
+  async function load() {
+    const r = await call("dictee_state"); if (!r) return;
+    const first = !D, err = D && D.error !== r.error;
+    D = r; if (first || err) draw();
+    hist.textContent = "";
+    if (!r.last.length) hist.appendChild(el("div", {class: "empty", text: "Rien pour l'instant."}));
+    for (const x of r.last) hist.appendChild(el("div", {class: "li"}, el("div", {class: "grow"}, el("b", {text: x.text, style: "white-space:normal"}), el("span", {text: x.t}), x.raw ? el("span", {class: "muted small", style: "display:block;white-space:normal;margin-top:2px", text: "Dit : " + x.raw}) : null), btn("", {cls: "sm iconbtn ghost", icon: "copy", title: "Copier"}, () => { call("clipboard_copy", x.text); toast("Texte copié."); })));
+  }
+  load();
+  return {leave: stopGrab, update: (st) => {
+    needs.refresh(); cleanNeeds.refresh();
+    const p = st.dictee.phase;
+    state.className = "pill " + ({ready: "ok", listen: "run", busy: "run"}[p] || "wait"); state.textContent = {ready: "Prête", listen: "J'écoute…", busy: "J'écris…"}[p] || "Arrêtée";
+    const k = st.dictee.n + p.replace("listen", "ready"); if (seen !== -1 && k !== seen) load(); seen = k;
+  }};
+};
+
 /* ---------------------------------------------------------------- recettes */
 function optsForm(fields, opts, onchange) {
   // réglages d'un outil (même rendu que la page de l'outil), sans les champs de fichier
@@ -2035,6 +2458,7 @@ function optsForm(fields, opts, onchange) {
       if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
       else if (f.type === "select") c = select(f.options, v, set);
       else if (f.type === "toggle") { box.appendChild(toggle(f.label, v, set)); continue; }
+      else if (f.type === "range") { box.appendChild(rangeField(f, v, (x) => { opts[f.key] = x; onchange && onchange(); })); continue; }
       else if (f.type === "number") {
         const inp = el("input", {class: "input", type: "number", min: f.min, max: f.max, step: f.step || 1, value: v, style: "width:140px"});
         inp.addEventListener("input", () => { opts[f.key] = inp.value; });

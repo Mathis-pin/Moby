@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.6.13"
+APP_VERSION = "1.7.0"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -113,6 +113,27 @@ else:
     DOWNLOAD_DEFAULT = os.path.join(ROOT_DIR, "Téléchargement")
 
 DEP_DIR = os.path.join(DATA_DIR, "Dependances")
+
+# Les gros modèles d'IA (plusieurs Go) peuvent être rangés sur un autre disque : Paramètres → Dossier des modèles.
+PLACE_PATH = os.path.join(DEP_DIR, "emplacement.json")
+HEAVY = ("ia", "seedvr2")                       # dossiers concernés
+MODELS_LOST = ""                                # disque choisi mais débranché
+
+
+def _models_dir():
+    global MODELS_LOST
+    try:
+        with open(PLACE_PATH, encoding="utf-8") as f:
+            d = json.load(f).get("models") or ""
+    except (OSError, ValueError, AttributeError):
+        return DEP_DIR
+    if d and os.path.isdir(d):
+        return d
+    MODELS_LOST = d
+    return DEP_DIR
+
+
+MODELS_DIR = _models_dir()
 CONFIG_PATH = os.path.join(DEP_DIR, "config.json")
 HISTORY_PATH = os.path.join(DEP_DIR, "historique.json")
 UPDATE_LOG_PATH = os.path.join(DEP_DIR, "mises_a_jour.json")
@@ -464,6 +485,127 @@ def suspend_tree(proc, suspend=True):
 WORK_DIR = os.path.join(DEP_DIR, "travail")      # tâches mises de côté, reprises un autre jour
 
 
+class ModelsMover:
+    """Déplace les modèles vers un autre disque : copie, contrôle, puis bascule. L'ancien dossier n'est effacé
+    qu'au lancement suivant, une fois le nouveau bien en place : une coupure ne fait rien perdre."""
+
+    def __init__(self):
+        self.running, self.progress, self.status, self.error, self.done, self.cancel = False, 0.0, "", "", False, False
+
+    def state(self):
+        return {"running": self.running, "progress": round(self.progress, 1), "status": self.status, "error": self.error,
+                "done": self.done, "dir": MODELS_DIR, "lost": MODELS_LOST, "default": MODELS_DIR == DEP_DIR}
+
+    def size(self):
+        return sum(dir_size(os.path.join(MODELS_DIR, h)) for h in HEAVY)
+
+    def start(self, parent):
+        if self.running or self.done:
+            return "Un déplacement est déjà en cours." if self.running else "Redémarre d'abord Moby."
+        parent = os.path.normpath(parent)
+        dest = DEP_DIR if parent == os.path.normpath(DEP_DIR) else \
+            parent if os.path.basename(parent).lower() in ("moby-modeles",) else os.path.join(parent, "Moby-modeles")
+        src = os.path.normpath(MODELS_DIR)
+        if os.path.normcase(dest) == os.path.normcase(src):
+            return "Les modèles sont déjà dans ce dossier."
+        if (os.path.normcase(dest) + os.sep).startswith(os.path.normcase(src) + os.sep) and src != os.path.normpath(DEP_DIR):
+            return "Choisis un dossier en dehors de l'emplacement actuel."
+        self.running, self.error, self.cancel, self.progress, self.status = True, "", False, 0.0, "Calcul de la place…"
+        threading.Thread(target=self._run, args=(src, dest), daemon=True).start()
+        return ""
+
+    def _run(self, src, dest):
+        made = []
+        try:
+            os.makedirs(dest, exist_ok=True)
+            files, seen, total = [], {}, 0
+            for h in HEAVY:
+                for root, ds, fs in os.walk(os.path.join(src, h)):
+                    ds[:] = [d for d in ds if not os.path.islink(os.path.join(root, d))
+                             and not getattr(os.path, "isjunction", lambda x: False)(os.path.join(root, d)) and not d.endswith(".part")]
+                    for f in fs:
+                        p = os.path.join(root, f)
+                        st = os.stat(p)
+                        key = (st.st_dev, st.st_ino) if st.st_nlink > 1 else None
+                        twin = seen.get(key) if key else None
+                        if key and not twin:
+                            seen[key] = p
+                        if not twin:
+                            total += st.st_size
+                        files.append((p, twin, st.st_size))
+            free = shutil.disk_usage(dest).free
+            if total + 2 * 1024 ** 3 > free:
+                raise RuntimeError(f"il faut {human_size(total + 2 * 1024 ** 3)} de libre sur ce disque (il reste {human_size(free)})")
+            done = 0
+            to = lambda p: os.path.join(dest, os.path.relpath(p, src))
+            for p, twin, size in files:
+                if self.cancel:
+                    raise RuntimeError("annulé")
+                q = to(p)
+                if os.path.isfile(q) and os.path.getsize(q) == size and not os.path.samefile(p, q) and self._same(p, q, size):
+                    done += 0 if twin else size
+                    continue
+                os.makedirs(os.path.dirname(q), exist_ok=True)
+                if twin:                                # même fichier partagé par deux moteurs : on garde le partage
+                    try:
+                        if os.path.exists(q):
+                            os.remove(q)
+                        os.link(to(twin), q)
+                        continue
+                    except OSError:
+                        pass
+                ha, hb = hashlib.sha256(), hashlib.sha256()
+                with open(p, "rb") as a, open(q, "wb") as b:
+                    for chunk in iter(lambda: a.read(8 * 1024 * 1024), b""):
+                        if self.cancel:
+                            raise RuntimeError("annulé")
+                        ha.update(chunk)
+                        b.write(chunk)
+                        done += len(chunk)
+                        self.progress = 97.0 * done / max(1, total)
+                        self.status = f"Copie… {human_size(done)} / {human_size(total)}"
+                with open(q, "rb") as b:
+                    for chunk in iter(lambda: b.read(8 * 1024 * 1024), b""):
+                        hb.update(chunk)
+                if ha.digest() != hb.digest():
+                    raise RuntimeError(f"la copie de « {os.path.basename(p)} » est abîmée")
+                shutil.copystat(p, q)
+            write_json(PLACE_PATH, {"models": "" if dest == os.path.normpath(DEP_DIR) else dest, "old": src})
+            self.progress, self.done = 100.0, True
+            self.status = "Terminé. Redémarre Moby : l'ancien emplacement sera vidé au prochain lancement."
+        except Exception as e:
+            self.error = "" if self.cancel else f"Déplacement impossible : {e}."
+            self.status = "Déplacement annulé : rien n'a changé." if self.cancel else ""
+            if not self.cancel:
+                log_error(f"déplacement des modèles: {e}")
+        finally:
+            self.running = False
+
+    @staticmethod
+    def _same(p, q, size):
+        return sha256_file(p) == sha256_file(q)
+
+    def clean_old(self):
+        """Au lancement : efface l'ancien emplacement, seulement si le nouveau est bien là et utilisé."""
+        d = read_json(PLACE_PATH, {})
+        old = d.get("old") or ""
+        if not old or MODELS_LOST or os.path.normcase(old) == os.path.normcase(MODELS_DIR):
+            return
+        if any(os.path.isdir(os.path.join(old, h)) and not os.path.isdir(os.path.join(MODELS_DIR, h)) for h in HEAVY):
+            return
+        for h in HEAVY:
+            shutil.rmtree(os.path.join(old, h), ignore_errors=True)
+        if os.path.basename(old).lower() == "moby-modeles":
+            try:
+                os.rmdir(old)
+            except OSError:
+                pass
+        write_json(PLACE_PATH, {"models": d.get("models") or ""})
+
+
+MOVER = ModelsMover()
+
+
 def open_path(path):
     try:
         if os.name == "nt":
@@ -646,7 +788,7 @@ PLAT = "win" if IS_WIN else ("mac" if sys.platform == "darwin" else "linux")
 GB = 1024 ** 3
 # Moteur SeedVR2 intégré : Python autonome + PyTorch + ComfyUI + modèle, tout dans Dependances/seedvr2.
 # Aucun chemin absolu n'y est enregistré : le dossier de Moby peut être déplacé ou copié sur un autre PC.
-SEEDVR_DIR = os.path.join(DEP_DIR, "seedvr2")
+SEEDVR_DIR = os.path.join(MODELS_DIR, "seedvr2")
 SEEDVR_MARK = os.path.join(SEEDVR_DIR, "installation.json")
 COMFY_TAG = "v0.37.0"
 COMFY_ZIP = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{COMFY_TAG}.zip"

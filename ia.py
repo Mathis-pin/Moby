@@ -11,6 +11,7 @@ import json
 import math
 import time
 import shutil
+import hashlib
 import zipfile
 import tempfile
 import threading
@@ -26,7 +27,7 @@ try:
 except Exception:
     Image = None
 
-IA_DIR = os.path.join(DEP_DIR, "ia")
+IA_DIR = os.path.join(O.MODELS_DIR, "ia")
 HAS_NVIDIA = bool(shutil.which("nvidia-smi")) if IS_WIN else False
 
 # --------------------------------------------------------------------------
@@ -43,6 +44,18 @@ ASSETS = {
                 else "https://github.com/Mathis-pin/Moby/releases/latest/download/whisper-mac.zip",
                 "extra": [("https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin", "silero-vad.bin")],
                 "check": "whisper-cli" + (".exe" if IS_WIN else ""), "os": ["win", "mac"]},
+    "whisper_gpu": {"label": "Moteur de transcription NVIDIA (whisper.cpp)", "size": 701,
+                    "desc": "Fait tourner Whisper sur ta carte NVIDIA : dictée immédiate, transcriptions bien plus rapides.",
+                    "zip": "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
+                    "extra": [("https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin", "silero-vad.bin")],
+                    "check": "whisper-cli.exe", "os": ["win"] if HAS_NVIDIA else ["aucun"]},
+    "reformat": {"label": "Reformatage du texte dicté (Qwen3.5 4B)", "size": 2772, "group": "Transcription",
+                 "desc": "Remet au propre ce que tu dictes : hésitations, répétitions, phrases reprises. Tout se passe sur ton PC.",
+                 "zip": "https://github.com/ggml-org/llama.cpp/releases/download/b13435/llama-b13435-bin-win-vulkan-x64.zip",
+                 "files": [("https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", "modele.gguf")],
+                 "sha": {"paquet.zip": "3944d9c22ea564b768eff65086dd701686912b9d4c4f88306dff6fe9c35fffc4",
+                         "modele.gguf": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"},
+                 "check": "llama-server.exe", "os": ["win"]},
     "whisper_turbo": {"label": "Whisper large-v3 turbo", "size": 874, "group": "Transcription",
                       "desc": "Transcription très précise et rapide (conseillé).",
                       "files": [("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin", "ggml-large-v3-turbo-q8_0.bin")],
@@ -122,10 +135,18 @@ def find(d, name):
     return ""
 
 
+def whisper_key():
+    """Moteur de transcription à utiliser. L'ancien paquet NVIDIA était livré sans une partie de ses fichiers : il tournait
+    en réalité sur le processeur. Il reste utilisable, mais le nouveau passe devant dès qu'il est installé."""
+    if HAS_NVIDIA and (asset_ok("whisper_gpu") or not asset_ok("whisper")):
+        return "whisper_gpu"
+    return "whisper"
+
+
 def assets_state():
     out = []
     for k, a in ASSETS.items():
-        if not asset_available(k):
+        if not asset_available(k) or (k == "whisper" and HAS_NVIDIA and not asset_ok(k)):
             continue
         d = os.path.join(IA_DIR, k)
         out.append({"key": k, "label": a["label"], "desc": a["desc"], "size": f"{a['size']} Mo" if a["size"] < 1000 else f"{a['size'] / 1000:.1f} Go".replace(".", ","),
@@ -196,10 +217,26 @@ class AssetInstaller:
             self.status = f"{human_size(done)} / {human_size(total)}" if total else human_size(done)
         O.http_download(url, dest, prog, timeout=120)
 
+    def _check(self, a, path):
+        """Fichier intact et identique à celui qui a été testé (quand son empreinte est connue)."""
+        want = a.get("sha", {}).get(os.path.basename(path))
+        if want:
+            self.status = "Vérification…"
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for b in iter(lambda: f.read(1 << 20), b""):
+                    h.update(b)
+            if h.hexdigest() != want:
+                raise RuntimeError("Le fichier reçu est abîmé. Relance l'installation.")
+
     def _install(self, key):
         a = ASSETS[key]
         final = os.path.join(IA_DIR, key)
         tmp = final + ".part"
+        if a.get("inplace"):                    # gros moteur : installé directement à sa place, une coupure ne fait rien perdre
+            a["custom"](self, final)
+            self.progress, self.status, self.speed = 100.0, "Installé", ""
+            return
         shutil.rmtree(tmp, ignore_errors=True)
         os.makedirs(tmp, exist_ok=True)
         if "custom" in a:
@@ -213,6 +250,7 @@ class AssetInstaller:
         if "zip" in a:
             z = os.path.join(tmp, "paquet.zip")
             self._get(a["zip"], z, (0, 90 / steps))
+            self._check(a, z)
             self.status = "Décompression…"
             with zipfile.ZipFile(z) as zf:
                 for info in zf.infolist():
@@ -233,6 +271,7 @@ class AssetInstaller:
             k += 1
         for url, name in a.get("files", []) + a.get("extra", []):
             self._get(url, os.path.join(tmp, name), (90 * k / steps, 90 * (k + 1) / steps))
+            self._check(a, os.path.join(tmp, name))
             k += 1
         shutil.rmtree(final, ignore_errors=True)
         os.replace(tmp, final)
@@ -352,8 +391,9 @@ def read_subs(path):
       note="Le fichier SRT est créé à côté de la vidéo. Ouvre-le ensuite dans l'éditeur pour corriger le texte et les temps.")
 def t_transcribe(ctx, f, o):
     model = "whisper_large" if o["model"] == "large" else "whisper_turbo"
-    need("whisper", model)
-    exe = path_of("whisper")
+    wk = whisper_key()
+    need(wk, model)
+    exe = path_of(wk)
     inf = vinfo(f)
     tmp = tempfile.mkdtemp(prefix="moby_")
     wav = os.path.join(tmp, "son.wav")
@@ -361,7 +401,7 @@ def t_transcribe(ctx, f, o):
     base = os.path.join(tmp, "sortie")
     cmd = [exe, "-m", path_of(model), "-f", wav, "-l", o["lang"], "-oj", "-of", base, "-pp", "-bs", "5", "-bo", "5",
            "-t", str(max(2, (os.cpu_count() or 4) - 1))]
-    vad = path_of("whisper", "silero-vad.bin")
+    vad = path_of(wk, "silero-vad.bin")
     if os.path.isfile(vad):
         cmd += ["--vad", "-vm", vad]
     if o["maxlen"] != "0":
@@ -390,7 +430,8 @@ def t_transcribe(ctx, f, o):
     ctx.add(out)
     shutil.rmtree(tmp, ignore_errors=True)
     ctx.job.report["edit"] = {"media": f, "subs": out}
-    ctx.say(f"{len(segs)} sous-titres · {fmt_t(inf['dur'])} de parole. Ouvre l'éditeur pour les relire.")
+    tip = " Pour aller bien plus vite, installe le moteur NVIDIA dans la Bibliothèque." if HAS_NVIDIA and wk == "whisper" else ""
+    ctx.say(f"{len(segs)} sous-titres · {fmt_t(inf['dur'])} de parole. Ouvre l'éditeur pour les relire." + tip)
 
 
 @tool("sub_editor", "Éditeur de sous-titres", "video", "Ouvre une vidéo et ses sous-titres pour corriger le texte et les temps.",
@@ -1305,7 +1346,8 @@ def t_sub_translate(ctx, f, o):
             f"{dict((a, b) for a, b, _ in NLLB_LANGS)[o['dst']]}).")
 
 
-NEEDS = {"transcribe": [["whisper"], ["whisper_turbo", "whisper_large"]], "remove_bg": [["birefnet", "birefnet_lite"]],
+_WH = ["whisper_gpu", "whisper"] if HAS_NVIDIA else ["whisper"]
+NEEDS = {"transcribe": [_WH, ["whisper_turbo", "whisper_large"]], "remove_bg": [["birefnet", "birefnet_lite"]],
          "product_photo": [["birefnet", "birefnet_lite"]], "erase": [["lama"]], "separate": [["mdx_voc"]], "denoise": [["rnnoise"]],
          "interpolate": [["rife"]], "slowmo": [["rife"]], "vertical": [["yunet"]],
          "sub_translate": [["nllb", "nllb_big"]], "face_restore": [["yunet"], ["gfpgan"]],

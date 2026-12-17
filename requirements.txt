@@ -30,3 +30,4 @@ pyobjc-framework-Vision>=10.0; sys_platform == "darwin"
 pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
 ctranslate2>=4.5
 sentencepiece>=0.2
+sounddevice>=0.5.1

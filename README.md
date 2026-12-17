@@ -5,7 +5,7 @@
 <h1 align="center">Moby</h1>
 
 <p align="center"><b>Ta boîte à outils, sur ton ordinateur.</b><br>
-Télécharger, convertir, améliorer avec l'IA : près de 50 outils dans une seule appli, sans compte, sans abonnement, sans envoyer tes fichiers sur Internet.</p>
+Télécharger, convertir, améliorer avec l'IA : plus de 60 outils dans une seule appli, sans compte, sans abonnement, sans envoyer tes fichiers sur Internet.</p>
 
 <p align="center">
   <a href="https://github.com/Mathis-pin/Moby/releases/latest"><b>⬇ Télécharger pour Windows ou Mac</b></a>
@@ -20,12 +20,12 @@ Télécharger, convertir, améliorer avec l'IA : près de 50 outils dans une seu
 | **Télécharger** | YouTube, Instagram, TikTok, X, Vimeo, SoundCloud… en qualité maximale (vidéo, audio, films), recherche de vidéos et de chaînes, historique. |
 | **Convertir** | Vidéo, audio, image et PDF (MP4, MOV ProRes, MKV, WebM, GIF, MP3, WAV, FLAC, JPG, PNG, WebP, ICO…), documents Word, Excel, PowerPoint et OpenDocument (avec LibreOffice, installé dans Moby), sous-titres, polices, modèles 3D, image → SVG pour la découpe. |
 | **Vidéo** | Upscaling IA jusqu'en 4K (Real-ESRGAN, SeedVR2) avec aperçu avant/après, couper et assembler, compresser à une taille précise, sous-titres (intégrés ou incrustés), transcription automatique avec éditeur (Windows et Mac), traduction des sous-titres dans 18 langues sans Internet, recadrage vertical qui suit le visage, 60 images/s, stabilisation, enregistrement de l'écran. |
-| **Audio** | Séparer la voix et la musique, débruiter, normaliser le volume (YouTube, podcast, télé), couper les silences, BPM et tonalité, tags et pochette. |
+| **Audio** | **Voix off IA** (voix créée d'après une description, voix clonée, émotions écrites dans le texte, chaque phrase relue et refaisable), **voix → voix** en gardant les intonations, **dictée partout** (une touche au choix, tu parles, le texte s'écrit dans la zone de texte de n'importe quel logiciel, avec le « ? » ou le « ! » entendus dans ta voix, et en option les « euh » et les répétitions retirés), **mastering** d'après un morceau de référence, **mixage automatique** de pistes. Séparer la voix et la musique, débruiter, normaliser le volume (YouTube, podcast, télé), couper les silences, BPM et tonalité, tags et pochette. |
 | **Image** | Détourage au cheveu près, photo produit, gomme magique, agrandissement IA, restauration des visages flous ou anciens, compression, traitement par lots avec filigrane, texte d'une image (OCR), suppression des infos cachées (GPS). |
 | **Documents et PDF** | Fusionner, diviser, garder ou tourner des pages, compresser, protéger par mot de passe, lire un scan, PDF vers Word, Word / Excel / PowerPoint vers PDF. |
 | **Fichiers** | Archives ZIP et 7z avec mot de passe, polices, doublons, renommage en lot, rangement automatique d'un dossier, empreintes SHA-256. |
 | **3D** | Convertir (STL, 3MF, OBJ, PLY, GLB), réparer, simplifier, mesurer (dimensions, poids, longueur de filament). |
-| **Utilitaires** | Recettes (plusieurs outils enchaînés en un clic, par exemple débruiter → couper les silences → normaliser), QR codes, capture d'écran avec floutage automatique des infos sensibles, pipette (HEX, RGB, HSL, CMJN), dossiers surveillés, veille ou arrêt du PC à la fin des tâches. |
+| **Utilitaires** | Recettes (plusieurs outils enchaînés en un clic, par exemple débruiter → couper les silences → normaliser), QR codes stylés (logo, texte, couleurs, Wi-Fi du PC rempli tout seul), capture d'écran avec floutage automatique des infos sensibles, pipette (HEX, RGB, HSL, CMJN), dossiers surveillés, veille ou arrêt du PC à la fin des tâches. |
 
 ## Des tâches qu'on garde en main
 
@@ -56,7 +56,7 @@ Pour les images, un curseur avant / après montre le résultat sans ouvrir le fi
 
 `Moby-windows.exe` existe aussi en version portable (un seul fichier, sans installation). Si Moby est déjà installé, il ouvre simplement la version installée.
 
-**Léger** : l'appli fait environ 125 Mo. Les modèles d'IA (de 1 Mo à 3 Go) ne sont pas inclus : ils s'installent en un clic depuis la Bibliothèque, seulement pour les outils dont tu te sers. Réglages, outils et modèles sont rangés au même endroit (`%LOCALAPPDATA%\Moby` sous Windows), quel que soit l'emplacement de l'appli.
+**Léger** : l'appli fait environ 125 Mo. Les modèles d'IA (de 1 Mo à 10 Go) ne sont pas inclus : ils s'installent en un clic depuis la Bibliothèque, seulement pour les outils dont tu te sers. Réglages, outils et modèles sont rangés au même endroit (`%LOCALAPPDATA%\Moby` sous Windows), quel que soit l'emplacement de l'appli ; les gros modèles peuvent être rangés sur un autre disque depuis les Paramètres.
 
 **Toujours à jour** : Moby vérifie à chaque démarrage, puis toutes les 3 heures, s'il existe une nouvelle version, et se met à jour en un clic (le fichier est vérifié par son empreinte SHA-256 avant d'être installé).
 
@@ -65,6 +65,10 @@ Pour les images, un curseur avant / après montre le résultat sans ouvrir le fi
 - Tout se passe sur ton ordinateur : tes fichiers ne sont envoyés nulle part.
 - L'interface est une page chargée en mémoire, sans accès à Internet (politique de sécurité stricte). Elle ne peut appeler que les fonctions listées dans `moby.py`, qui vérifient tout ce qu'elles reçoivent.
 - Moby ne modifie et ne supprime jamais tes originaux : chaque résultat est un nouveau fichier.
+
+## Voix IA : les règles du jeu
+
+Ne clone que ta propre voix, ou celle d'une personne qui est d'accord : Moby le demande à chaque fois. Les fichiers créés portent la mention « Voix générée par IA » dans leurs informations.
 
 ## Développement
 
@@ -79,6 +83,10 @@ python moby.py
 | `outils.py` | téléchargement, conversion, upscaling, mises à jour de yt-dlp et FFmpeg |
 | `tools.py` | outils sans IA (vidéo, audio, image, PDF, fichiers, 3D, QR) |
 | `ia.py` | outils d'IA et gestion des modèles |
+| `son.py` | mastering et mixage |
+| `voix.py`, `moteurs/` | voix off IA, clonage, voix → voix (moteur dans un processus séparé) |
+| `dictee.py` | dictée partout (Windows) |
+| `qr.py` | QR codes |
 | `petits.py` | OCR, capture, pipette, enregistrement, dossiers surveillés |
 | `ui/` | interface (HTML, CSS, JavaScript) |
 
@@ -86,4 +94,4 @@ Publier une version : changer `APP_VERSION` dans `outils.py`, puis pousser un ta
 
 ---
 
-Police Inter (SIL Open Font License). Moteurs et modèles tiers : FFmpeg, yt-dlp, Real-ESRGAN, SeedVR2, whisper.cpp, BiRefNet, LaMa, MDX-Net, RNNoise, RIFE, YuNet, GFPGAN, NLLB-200 (usage non commercial), LibreOffice — chacun sous sa propre licence.
+Police Inter (SIL Open Font License). Moteurs et modèles tiers : FFmpeg, yt-dlp, Real-ESRGAN, SeedVR2, whisper.cpp, BiRefNet, LaMa, MDX-Net, RNNoise, RIFE, YuNet, GFPGAN, NLLB-200 (usage non commercial), LibreOffice, VoxCPM2 (Apache 2.0), Seed-VC (GPL-3.0), llama.cpp (MIT), Qwen3.5 (Apache 2.0) — chacun sous sa propre licence.
