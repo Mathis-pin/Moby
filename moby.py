@@ -1781,8 +1781,20 @@ def file_info(paths):
     out = {}
     for p in (paths or [])[:300]:
         p = _txt(p, 2000)
-        if _is_allowed(p) and os.path.isfile(p):
+        if not _is_allowed(p):
+            continue
+        if os.path.isfile(p):
             out[p] = TL.media_info(p)
+        elif os.path.isdir(p):
+            try:
+                n = 0
+                for _r, _d, _fs in os.walk(p):
+                    n += len(_fs)
+                    if n > 5000:
+                        break
+                out[p] = f"Dossier \u00b7 {n} fichier{'s' if n != 1 else ''}" + ("+" if n > 5000 else "")
+            except Exception:
+                out[p] = "Dossier"
     return out
 
 
@@ -2115,7 +2127,7 @@ def _paths_ok(t, paths, need_accept=True):
             if os.path.isdir(p):
                 out.append(p)
         elif os.path.isdir(p):
-            if t["id"] == "archive":
+            if t["id"] in ("archive", "coffre", "code_protect"):
                 out.append(p)
         elif not need_accept or TL.accepts(t, p):
             out.append(p)

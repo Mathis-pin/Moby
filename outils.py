@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 # --------------------------------------------------------------------------
 # Chemins
