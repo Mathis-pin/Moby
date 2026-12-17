@@ -26,6 +26,7 @@ import tempfile
 import zipfile
 import contextlib
 import threading
+import collections
 import subprocess
 import urllib.request
 import ssl
@@ -40,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.6.4"
+APP_VERSION = "1.6.5"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -514,6 +515,16 @@ def unique_path(path):
         out = f"{base} ({n}){ext}"
         n += 1
     return out
+
+
+def link_or_copy(src, dst):
+    """Copie instantanée (lien sur le même disque), sinon vraie copie."""
+    if os.path.exists(dst):
+        return
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
 
 
 def png_complete(path):
@@ -2901,6 +2912,7 @@ class Upscaler:
 
     def start(self, path, opts, resume_dir=None):
         self.kind = "full"
+        self.dup_note = ""
         self.resume_dir = resume_dir
         self.path, self.opts = path, dict(opts)
         self._launch(self._run, path, opts, reset_result=True)
@@ -3260,7 +3272,7 @@ class Upscaler:
             if self.cancel:
                 return
             self.progress, self.result = 100.0, out
-            self.status = f"Terminé{no_ai} — {W}×{H}"
+            self.status = f"Terminé{no_ai} — {W}×{H}{getattr(self, 'dup_note', '') if not no_ai else ''}"
             self.app.set_status(f"Upscaling terminé{' sans IA' if no_ai else ''} : {os.path.basename(out)}")
         except Exception as e:
             self.error = str(e)
@@ -3320,18 +3332,25 @@ class Upscaler:
         for d in stash:
             os.makedirs(d, exist_ok=True)
         segs = []
+        dups = state.get("dups") or {}       # image identique → image dont elle reprend le résultat
         if resuming:
             # reprise : les images du lot interrompu retournent dans la file, celles déjà agrandies sont gardées,
             # les segments vidéo finis aussi
             for c_in, c_outs in bufs:
+                for extra in (c_in + "_ia",) + tuple(d + "_ia" for d in c_outs):
+                    if os.path.isdir(extra):        # images en cours de passage dans l'IA lors de l'arrêt
+                        shutil.rmtree(extra, ignore_errors=True)
                 for j, d in enumerate(c_outs):
                     for n in os.listdir(d):
                         p = os.path.join(d, n)
-                        if png_complete(p):
+                        if n not in dups and png_complete(p):
                             os.replace(p, os.path.join(stash[j], n))
                     clear_dir(d)
                 for n in os.listdir(c_in):
-                    os.replace(os.path.join(c_in, n), os.path.join(d_in, n))
+                    if n in dups:
+                        os.remove(os.path.join(c_in, n))
+                    else:
+                        os.replace(os.path.join(c_in, n), os.path.join(d_in, n))
             segs = [os.path.join(tmpdir, n) for n in state.get("segs", [])
                     if os.path.exists(os.path.join(tmpdir, n))]
             for n in os.listdir(tmpdir):
@@ -3347,13 +3366,23 @@ class Upscaler:
             rc = self._ff_progress(cmd, dur, 0, 8)
             if self.cancel:
                 return True
-            total = len(os.listdir(d_in))
-            if rc != 0 or not total:
+            frames = len(os.listdir(d_in))
+            if rc != 0 or not frames:
                 raise RuntimeError("Échec de l'extraction des images.")
-            state.update(extracted=True, total=total, segs=[], done=0)
+            dups = self._find_dups(d_in)
+            if dups is None:            # arrêt pendant la recherche : on la refera
+                return True
+            for n in dups:
+                os.remove(os.path.join(d_in, n))
+            total = frames - len(dups)
+            state.update(extracted=True, total=total, frames=frames, dups=dups, segs=[], done=0)
             write_json(st_path, state)
         state["chunk"] = chunk
         names = sorted(os.listdir(d_in))
+        frames = int(state.get("frames") or total)
+        self.dup_note = (f" · {len(dups)} images identiques traitées une seule fois "
+                         f"({round(100 * len(dups) / frames)} % de temps gagné)") if dups and frames else ""
+        num = lambda n: int(re.search(r"(\d+)", n).group(1))
 
         # chaque entrée (PNG en RVB) est mise à la taille finale, avec la bonne matrice de couleur
         sc = (f"scale={W}:{H}:flags=lanczos+{SWS_EXACT}:out_color_matrix={col['out']}:out_range=tv,"
@@ -3389,35 +3418,43 @@ class Upscaler:
                     miss = [k for k, n in enumerate(part) if not os.path.exists(os.path.join(c_outs[j], n))]
                     if not miss:
                         continue
-                    # SeedVR2 veut des images qui se suivent : on reprend à la première manquante
+                    # on reprend à la première image manquante ; l'IA reçoit les images numérotées à la suite
+                    # (SeedVR2 les lit comme une vidéo, et les images identiques sautées laissent des trous)
                     todo = part[miss[0]:]
+                    pre = len(part) - len(todo)
                     for n in todo:
                         if os.path.exists(os.path.join(c_outs[j], n)):
                             os.remove(os.path.join(c_outs[j], n))
+                    src, dst = c_in + "_ia", c_outs[j] + "_ia"
+                    for d in (src, dst):
+                        os.makedirs(d, exist_ok=True)
+                        clear_dir(d)
+                    for k, n in enumerate(todo):
+                        os.replace(os.path.join(c_in, n), os.path.join(src, f"f_{k + 1:07d}.png"))
 
-                    def tick(k=None, base=done, d=c_outs[j], j=j, mm=mm, size=len(part)):
-                        k = min(size, len(os.listdir(d)) if k is None else k)
+                    def tick(k=None, base=done, d=dst, j=j, mm=mm, size=len(part), pre=pre):
+                        k = min(size, pre + (len(os.listdir(d)) if k is None else k))
                         self.progress = 8 + 86 * (base + (j * size + k) / len(models)) / total
                         self.status = f"Amélioration IA ({mm['label']}) : {int(base + k)} / {total} images"
 
-                    src = c_in
-                    if len(todo) < len(part):       # seulement les images qui manquent
-                        src = c_in + "_reste"
-                        os.makedirs(src, exist_ok=True)
-                        clear_dir(src)
-                        for n in todo:
-                            os.replace(os.path.join(c_in, n), os.path.join(src, n))
                     try:
                         if is_comfy(mm):
-                            ok = self._seedvr(src, c_outs[j], factor, tick)
+                            ok = self._seedvr(src, dst, factor, tick)
                             if len(models) > 1 and self.comfy:
                                 self.comfy.free()       # rend la carte graphique à Real-ESRGAN
                         else:
-                            ok = self._esrgan_safe(src, c_outs[j], mm, model_scale(mm, factor), lf, tick, len(part))
+                            ok = self._esrgan_safe(src, dst, mm, model_scale(mm, factor), lf, tick, len(todo))
                     finally:
-                        if src != c_in:
-                            for n in os.listdir(src):
-                                os.replace(os.path.join(src, n), os.path.join(c_in, n))
+                        for k, n in enumerate(todo):
+                            tmp = f"f_{k + 1:07d}.png"
+                            if os.path.exists(os.path.join(src, tmp)):
+                                os.replace(os.path.join(src, tmp), os.path.join(c_in, n))
+                            o = os.path.join(dst, tmp)
+                            if os.path.exists(o):
+                                if png_complete(o):
+                                    os.replace(o, os.path.join(c_outs[j], n))
+                                else:
+                                    os.remove(o)
                     if self.cancel:
                         return True
                     if not ok:
@@ -3429,7 +3466,13 @@ class Upscaler:
                         return True
                     raise RuntimeError("Échec de l'encodage d'un segment vidéo.")
                 seg = os.path.join(tmpdir, f"seg_{n_lot:05d}.mov")
-                first = int(re.search(r"(\d+)", part[0]).group(1))
+                first = num(part[0])
+                last = num(names[i + chunk]) - 1 if i + chunk < len(names) else frames
+                for f_no in range(first, last + 1):
+                    n = f"f_{f_no:07d}.png"
+                    if n in dups:
+                        for d in c_outs + ([c_in] if need_src else []):
+                            link_or_copy(os.path.join(d, dups[n]), os.path.join(d, n))
                 seq = ["-framerate", fps, "-start_number", str(first), "-i"]
                 inputs = seq + [os.path.join(c_outs[0], "f_%07d.png")]
                 graph, idx, s_lbl, b_lbl = f"[0:v]{sc}[A];", 1, None, None
@@ -3443,7 +3486,7 @@ class Upscaler:
                     b_lbl = "B"
                 graph += fx_graph(fx, W, H, factor, "A", s_lbl, b_lbl, out="v", pix=pix, tail=col["setparams"])
                 cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostats"] + inputs + \
-                      ["-filter_complex", graph, "-map", "[v]", "-frames:v", str(len(part))] + venc + ["-an", seg]
+                      ["-filter_complex", graph, "-map", "[v]", "-frames:v", str(last - first + 1)] + venc + ["-an", seg]
                 self.enc = popen(cmd, stdout=subprocess.DEVNULL, stderr=lf)
                 pending = (self.enc, [c_in] + c_outs, seg, len(part))
                 segs.append(seg)
@@ -3467,6 +3510,59 @@ class Upscaler:
         if rc != 0 and not self.cancel:
             raise RuntimeError("Échec de l'assemblage final.")
         return True
+
+    # Seuils (sur 255) : au-dessous, deux images sont la même image (seul le bruit de compression change).
+    # Très stricts exprès : un mouvement lent, un fondu ou le grain d'une caméra ne passent jamais.
+    DUP_BLOCK = 3.0             # écart moyen maximal sur chaque bloc de 16 × 16 pixels
+    DUP_MEAN = 0.8              # écart moyen maximal sur toute l'image
+
+    def _find_dups(self, d_in):
+        """Repère les images identiques à la précédente (plans fixes, dessins animés tenus sur 2 ou 3 images).
+        Chacune est rattachée à la première image de sa série : l'IA ne la traite qu'une fois, puis son résultat
+        est recopié. Renvoie {image identique: image de référence}, ou None si l'utilisateur arrête."""
+        try:
+            import cv2
+            import numpy as np
+        except Exception:
+            return {}
+        from concurrent.futures import ThreadPoolExecutor
+        names = sorted(os.listdir(d_in))
+        dups, ref, ref_name = {}, None, None
+        self.status = "Recherche des images identiques…"
+
+        def load(n):        # lue à demi-taille : assez pour comparer, deux fois plus rapide
+            return cv2.imread(os.path.join(d_in, n), cv2.IMREAD_REDUCED_COLOR_2)
+
+        def images(pool):       # lecture en avance de quelques images seulement (mémoire limitée)
+            ahead = collections.deque()
+            for n in names:
+                ahead.append((n, pool.submit(load, n)))
+                if len(ahead) >= 8:
+                    m, fut = ahead.popleft()
+                    yield m, fut.result()
+            while ahead:
+                m, fut = ahead.popleft()
+                yield m, fut.result()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for k, (n, img) in enumerate(images(pool)):
+                if self.cancel:
+                    return None
+                if k % 50 == 0:
+                    self.status = f"Recherche des images identiques… {k} / {len(names)}"
+                if img is None:
+                    ref = None
+                    continue
+                img = img.astype(np.int16)
+                if ref is not None and ref.shape == img.shape:
+                    diff = np.abs(img - ref).mean(axis=2)
+                    h, w = diff.shape[0] // 8 * 8, diff.shape[1] // 8 * 8
+                    blocks = diff[:h, :w].reshape(h // 8, 8, w // 8, 8).mean(axis=(1, 3))
+                    if diff.mean() <= self.DUP_MEAN and blocks.max() <= self.DUP_BLOCK:
+                        dups[n] = ref_name
+                        continue
+                ref, ref_name = img, n
+        return dups
 
     def _finish_segment(self, pending):
         """Attend l'encodage d'un segment. Ses images ne sont effacées qu'une fois le segment noté comme fini :
