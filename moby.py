@@ -1504,6 +1504,62 @@ def upscale_start(path, opts):
     return True
 
 
+# ---- préréglages : réglages enregistrés sous un nom, par outil (upscaling, conversion, chaque outil)
+PRESETS_FILE = os.path.join(DEP_DIR, "prereglages.json")
+_SCOPE_RE = re.compile(r"^(up|convert|tool:[a-z0-9_]{1,40})$")
+
+
+def _presets_all():
+    d = read_json(PRESETS_FILE, {})
+    return d if isinstance(d, dict) else {}
+
+
+def preset_list(scope):
+    if not isinstance(scope, str) or not _SCOPE_RE.match(scope):
+        return []
+    return [p for p in _presets_all().get(scope, []) if isinstance(p, dict) and p.get("name")]
+
+
+def preset_save(scope, name, opts):
+    """Enregistre (ou remplace, si le nom existe déjà) un préréglage. Les chemins et mots de passe ne sont pas gardés."""
+    name = _txt(name, 60).strip()
+    if not isinstance(scope, str) or not _SCOPE_RE.match(scope) or not name or not isinstance(opts, dict):
+        return None
+    if scope.startswith("tool:"):
+        t = TL.TOOLS.get(scope[5:])
+        if not t:
+            return None
+        skip = {f["key"] for f in t["fields"] if f["type"] in ("file", "dir", "password")}
+        opts = {k: v for k, v in opts.items() if k not in skip and any(f["key"] == k for f in t["fields"])}
+    elif scope == "up":
+        opts = {k: v for k, v in _up_opts(dict(opts)).items() if k != "times"}
+    else:
+        opts = {k: opts[k] for k in ("fmt", "quality", "size", "pdf_one") if k in opts}
+    if len(json.dumps(opts)) > 20000:
+        return None
+    d = _presets_all()
+    lst = [p for p in d.get(scope, []) if p.get("name", "").lower() != name.lower()]
+    lst.append({"name": name, "opts": opts})
+    d[scope] = sorted(lst, key=lambda p: p["name"].lower())[:60]
+    write_json(PRESETS_FILE, d)
+    return d[scope]
+
+
+def preset_delete(scope, name):
+    if not isinstance(scope, str) or not _SCOPE_RE.match(scope):
+        return []
+    d = _presets_all()
+    d[scope] = [p for p in d.get(scope, []) if p.get("name") != name]
+    write_json(PRESETS_FILE, d)
+    return d[scope]
+
+
+def upscale_use_preset(opts):
+    """Applique un préréglage d'upscaling : il devient le réglage courant de la page."""
+    _up_opts(opts if isinstance(opts, dict) else {})
+    return True
+
+
 def file_info(paths):
     """Infos courtes de chaque fichier ajouté (taille, définition, durée…), pour toutes les pages."""
     out = {}
@@ -2376,7 +2432,7 @@ def recipe_delete(rid):
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, js_error, upscale_probe, file_info, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
+API = [boot, state, js_error, upscale_probe, file_info, preset_list, preset_save, preset_delete, upscale_use_preset, task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
        history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,

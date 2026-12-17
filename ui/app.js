@@ -24,6 +24,7 @@ function el(tag, attrs, ...kids) {
 const NS = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs) { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v); return n; }
 const ICONS = {
+  bookmark: "M6 3h12v18l-6-4.5L6 21z",
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   tasks: "M10 6h10M10 12h10M10 18h10M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2 2.3-2.2M4 18l1.2 1.2 2.3-2.2",
   download: "M12 3v13M6 11l6 6 6-6M4 21h16",
@@ -658,7 +659,14 @@ PAGES.convert = (root) => {
   const prog = el("div", {class: "tasks"});
   const left = el("div", {class: "col", style: "gap:18px"}, drop,
     el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"}, el("h2", {text: "Fichiers"}), sum, el("div", {class: "spacer"}), clear), list));
-  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Convertir en"}), tiles, pdfT,
+  const convPresets = presetBar("convert", () => Object.assign({}, o), (p, n) => {
+    Object.assign(BOOT.settings, {conv_fmt: p.fmt || o.fmt, conv_quality: p.quality || o.quality, conv_size: p.size || o.size,
+      conv_pdf_one: p.pdf_one !== undefined ? p.pdf_one : o.pdf_one});
+    SAVED.convPreset = n; go("convert"); toast(`Préréglage « ${n} » appliqué.`);
+  });
+  if (SAVED.convPreset) { convPresets.select(SAVED.convPreset); SAVED.convPreset = ""; }
+  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"},
+    el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, el("h2", {text: "Convertir en"}), el("div", {class: "spacer"}), convPresets), tiles, pdfT,
     field("Qualité", qual), field("Taille", size), field("Enregistrer dans", dirRow), prog, el("div", {class: "row"}, startB, openB));
   root.appendChild(el("div", {class: "grid2", style: "grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)"}, left, right));
   mark();
@@ -696,6 +704,48 @@ PAGES.convert = (root) => {
 };
 
 /* ---- Upscaling */
+/* ---- préréglages : enregistrer les réglages d'un outil sous un nom, les rappeler en un clic */
+function presetBar(scope, getOpts, apply) {
+  const box = el("div", {class: "row preset", style: "gap:6px;flex-wrap:wrap;justify-content:flex-end"});
+  let list = [];
+  const sel = el("select", {class: "select sm", title: "Préréglages", "aria-label": "Préréglages"});
+  const del = btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer ce préréglage"}, async () => {
+    const name = sel.value;
+    if (!name || !confirmBox(`Supprimer le préréglage « ${name} » ?`)) return;
+    list = await call("preset_delete", scope, name) || []; draw("");
+  });
+  const name = el("input", {class: "input sm", placeholder: "Nom du préréglage", maxlength: "60", style: "width:190px"});
+  const ok = btn("OK", {cls: "sm primary"}, async () => {
+    const n = name.value.trim();
+    if (!n) return name.focus();
+    const r = await call("preset_save", scope, n, getOpts());
+    if (!r) return toast("Impossible d'enregistrer ce préréglage.", true);
+    list = r; draw(n); toast(`Préréglage « ${n} » enregistré.`);
+  });
+  const no = btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Annuler"}, () => draw(sel.value));
+  const save = btn("Enregistrer", {cls: "sm", icon: "bookmark", title: "Enregistrer les réglages actuels comme préréglage"}, () => {
+    box.textContent = ""; name.value = sel.value || ""; box.append(name, ok, no); name.focus(); name.select();
+  });
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") ok.click(); if (e.key === "Escape") no.click(); });
+  sel.addEventListener("change", () => {
+    del.classList.toggle("hidden", !sel.value);
+    const p = list.find((x) => x.name === sel.value);
+    if (p) apply(p.opts, p.name);
+  });
+  function draw(current) {
+    box.textContent = ""; sel.textContent = "";
+    sel.appendChild(el("option", {value: "", text: list.length ? "Préréglages…" : "Aucun préréglage"}));
+    for (const p of list) { const o = el("option", {value: p.name, text: p.name}); if (p.name === current) o.selected = true; sel.appendChild(o); }
+    sel.disabled = !list.length;
+    del.classList.toggle("hidden", !current);
+    box.append(sel, del, save);
+  }
+  draw("");
+  call("preset_list", scope).then((r) => { list = r || []; draw(box.dataset.cur || ""); });
+  box.select = (n) => { box.dataset.cur = n; draw(n); };
+  return box;
+}
+
 // infos courtes des fichiers ajoutés (taille, définition, durée…), demandées une fois au moteur
 const FINFO = {};
 let finfoWait = null;
@@ -797,6 +847,8 @@ PAGES.upscale = (root) => {
     drawRes();
   });
   const opts = () => ({mode: S.mode, model: S.model, model_b: S.model_b, factor: S.factor, clean: S.clean, quality: S.quality, fx: S.fx});
+  const upPresets = presetBar("up", opts, async (o, n) => { await call("upscale_use_preset", o); SAVED.upPreset = n; go("upscale"); toast(`Préréglage « ${n} » appliqué.`); });
+  if (SAVED.upPreset) { upPresets.select(SAVED.upPreset); SAVED.upPreset = ""; }
   const prevB = btn("Aperçu sur 3 images", {cls: "", icon: "eye"}, async () => {
     if (!U.path) return toast("Choisis d'abord une vidéo.", true);
     const ok = await call("upscale_preview", U.path, opts()); if (!ok) toast("Un traitement est déjà en cours.", true); poll();
@@ -809,7 +861,7 @@ PAGES.upscale = (root) => {
   const prog = el("div", {class: "tasks"});
   root.appendChild(el("div", {class: "grid2", style: "grid-template-columns:minmax(0,1fr) minmax(0,1.15fr)"},
     el("div", {class: "card col", style: "align-self:start"}, el("div", {class: "row"}, el("h2", {text: "Vidéo"}), el("div", {class: "spacer"}), pick), chosen, vidList),
-    el("div", {class: "card col", style: "gap:16px"}, el("h2", {text: "Réglages"}),
+    el("div", {class: "card col", style: "gap:16px"}, el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, el("h2", {text: "Réglages"}), el("div", {class: "spacer"}), upPresets),
       field("Type d'image", modeSeg), field("Modèle", modelBox), info, extraRow,
       el("div", {class: "row", style: "gap:18px;align-items:flex-start"}, field("Agrandir", factorSeg), el("div", {class: "grow"}, field("Nettoyage avant IA", cleanSel))), resTxt,
       field("Modèle B (mélange, facultatif)", modelBBox), field("Fichier de sortie", qualSel), fxTxt,
@@ -1220,7 +1272,12 @@ PAGES.tool = (root, tid) => {
   }
   const needs = BOOT.ia_needs[tid] ? needsBanner(tid) : null;
   if (needs) root.insertBefore(needs, root.children[1]);
-  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"}, el("h2", {text: "Réglages"}), form, note, prevBox,
+  const hasOpts = t.fields.some((f) => !["file", "dir", "password"].includes(f.type));
+  const toolPresets = hasOpts ? presetBar("tool:" + tid, () => Object.assign({}, S.opts), (o, n) => {
+    Object.assign(S.opts, o); drawFields(); preview(); toast(`Préréglage « ${n} » appliqué.`);
+  }) : null;
+  const right = el("div", {class: "card col", style: "gap:18px;align-self:start"},
+    el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, el("h2", {text: "Réglages"}), el("div", {class: "spacer"}), toolPresets), form, note, prevBox,
     el("div", {class: "row"}, runB, t.kind === "files" && t.per_file ? btn("Surveiller un dossier", {cls: "ghost", icon: "folder", title: "Chaque fichier qui arrive dans ce dossier passera dans cet outil avec ces réglages"},
       async () => { const r = await call("watch_add", tid, S.opts); if (r && r.ok) toast("Dossier surveillé : " + r.folder.split(/[\\/]/).pop() + ". Les résultats iront dans « Moby »."); else if (r && r.text) toast(r.text, true); }) : null), jobBox, result);
   if (!t.fields.length) right.firstChild.textContent = t.name;
