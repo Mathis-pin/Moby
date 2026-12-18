@@ -109,7 +109,7 @@ def op_tts(r):
         style = (p.get("style") or "").replace("(", " ").replace(")", " ").strip()
         if p.get("ref"):
             kw["reference_wav_path"] = p["ref"]
-            if p.get("ref_text") and not style:         # sans consigne de ton : on prolonge l'enregistrement, ressemblance maximale
+            if p.get("ref_text") and not style:         # sans consigne de ton : on prolonge l'enregistrement, ressemblance maximale (et accent gardé)
                 kw.update(prompt_wav_path=p["ref"], prompt_text=p["ref_text"])
         t = time.time()
         w = m.generate(text=(f"({style})" if style else "") + p["text"], cfg_value=float(r.get("cfg", 2.0)),

@@ -633,6 +633,8 @@ PAGES.convert = (root) => {
   const drop = el("div", {class: "drop", tabindex: "0"}, big, el("div", null, el("h2", {text: "Glisse tes fichiers ici"}),
     el("p", {class: "muted", style: "margin:4px 0 0", text: "ou clique pour les choisir. Tu peux mélanger vidéos, sons et images."})));
   drop.addEventListener("click", async () => { const n = await call("convert_pick"); if (n) poll(); });
+  const dirPick = btn("Ajouter un dossier entier", {cls: "sm ghost", icon: "folder", title: "Tous les fichiers du dossier et de ses sous-dossiers"},
+    async () => { const n = await call("convert_pick_dir"); if (n) { toast(`${n} fichier${n > 1 ? "s" : ""} ajouté${n > 1 ? "s" : ""}.`); poll(); } else if (n === 0) toast("Aucun fichier à convertir dans ce dossier.", true); });
   const list = el("div", {class: "list"});
   const sum = el("span", {class: "muted small"});
   const clear = btn("Vider", {cls: "sm", icon: "trash"}, async () => { await call("convert_clear"); poll(); });
@@ -664,7 +666,7 @@ PAGES.convert = (root) => {
   });
   const openB = btn("Voir les fichiers", {cls: "", icon: "folder"}, () => call("convert_open"));
   const prog = el("div", {class: "tasks"});
-  const left = el("div", {class: "col", style: "gap:18px"}, drop,
+  const left = el("div", {class: "col", style: "gap:18px"}, el("div", {class: "col", style: "gap:8px"}, drop, el("div", {class: "row"}, dirPick, el("span", {class: "muted small", text: "sous-dossiers compris"}))),
     el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"}, el("h2", {text: "Fichiers"}), sum, el("div", {class: "spacer"}), clear), list));
   const convPresets = presetBar("convert", () => Object.assign({}, o), (p, n) => {
     Object.assign(BOOT.settings, {conv_fmt: p.fmt || o.fmt, conv_quality: p.quality || o.quality, conv_size: p.size || o.size,
@@ -1183,7 +1185,7 @@ PAGES.tool = (root, tid) => {
   const bigI = el("div", {class: "big"}); bigI.appendChild(icon(isFolder ? "folder" : "plus", 28));
   const drop = el("div", {class: "drop", tabindex: "0"}, bigI, el("div", null,
     el("h2", {text: isFolder ? "Choisis un dossier" : (t.multi ? "Glisse tes fichiers ici" : "Glisse ton fichier ici")}),
-    el("p", {class: "muted", style: "margin:4px 0 0", text: isFolder ? "ou dépose-le sur la fenêtre." : `ou clique pour choisir · ${t.accept_label}`})));
+    el("p", {class: "muted", style: "margin:4px 0 0", text: isFolder ? "ou dépose-le sur la fenêtre." : `ou clique pour choisir · ${t.accept_label}` + (t.multi ? " · un dossier marche aussi" : "")})));
   drop.addEventListener("click", async () => {
     if (drop.dataset.open) return;
     drop.dataset.open = "1"; drop.classList.add("wait");
@@ -1195,7 +1197,12 @@ PAGES.tool = (root, tid) => {
   const filesCard = el("div", {class: "card"}, el("div", {class: "row", style: "margin-bottom:8px"},
     el("h2", {text: isFolder ? "Dossier" : "Fichiers"}), countTxt, el("div", {class: "spacer"}), clearB), list);
   const recC = tid === "voice_convert" ? recorder((r) => { addFiles([r.path]); toast("Prise ajoutée."); }) : null;
-  const leftCol = el("div", {class: "col", style: "gap:18px"}, drop, recC ? el("div", {class: "card col"}, el("h2", {text: "Ou enregistre-toi"}), recC) : null, filesCard, info);
+  const dirPick = t.multi && !isFolder && !["archive", "coffre", "code_protect"].includes(tid) ? btn("Ajouter un dossier entier", {cls: "sm ghost", icon: "folder", title: "Tous les fichiers utiles du dossier et de ses sous-dossiers"}, async () => {
+    const p = await call("tool_pick_dir", tid);
+    if (p && p.length) { addFiles(p); toast(`${p.length} fichier${p.length > 1 ? "s" : ""} ajouté${p.length > 1 ? "s" : ""}.`); }
+    else if (p) toast(`Rien pour cet outil dans ce dossier (il prend : ${t.accept_label}).`, true);
+  }) : null;
+  const leftCol = el("div", {class: "col", style: "gap:18px"}, dirPick ? el("div", {class: "col", style: "gap:8px"}, drop, el("div", {class: "row"}, dirPick, el("span", {class: "muted small", text: "sous-dossiers compris"}))) : drop, recC ? el("div", {class: "card col"}, el("h2", {text: "Ou enregistre-toi"}), recC) : null, filesCard, info);
 
   function addFiles(paths) {
     if (!t.multi || isFolder) S.files = [];
@@ -1252,7 +1259,13 @@ PAGES.tool = (root, tid) => {
     form.textContent = "";
     for (const f of t.fields) {
       if (!fieldVisible(f, S.opts)) continue;
-      const set = (v) => { S.opts[f.key] = v; if (t.fields.some((x) => x.show && f.key in x.show)) drawFields(); preview(); remember(); };
+      const set = (v) => {
+        S.opts[f.key] = v;
+        const pre = f.sets && f.sets[v];          // un préréglage (style) règle d'un coup les autres curseurs
+        if (pre) Object.assign(S.opts, pre);
+        if (pre || t.fields.some((x) => x.show && f.key in x.show)) drawFields();
+        preview(); remember();
+      };
       const v = S.opts[f.key];
       let c;
       if (f.type === "seg") { c = seg(f.options, v, set); c.classList.add("wrap"); }
@@ -1307,7 +1320,7 @@ PAGES.tool = (root, tid) => {
   function tracksEl(f) {
     const box = el("div", {class: "col", style: "gap:8px"});
     const val = S.opts[f.key] && typeof S.opts[f.key] === "object" ? S.opts[f.key] : (S.opts[f.key] = {});
-    if (S.files.length < 2) { box.appendChild(el("p", {class: "muted", style: "margin:0", text: "Ajoute au moins deux pistes : leur rôle sera deviné d'après leur nom."})); return box; }
+    if (!S.files.length) { box.appendChild(el("p", {class: "muted", style: "margin:0", text: "Ajoute une voix seule, ou plusieurs pistes : leur rôle est deviné d'après leur nom et leur son."})); return box; }
     const miss = S.files.filter((p) => !val[p] || !val[p].role);
     if (miss.length) { call("mix_roles", S.files).then((g) => { if (!g) return; for (const p of S.files) if (!val[p] || !val[p].role) val[p] = Object.assign({gain: 0, pan: null, mute: false}, val[p], {role: g[p] || "inst"}); drawFields(); }); return box; }
     for (const p of S.files) {
@@ -1420,7 +1433,7 @@ PAGES.tool = (root, tid) => {
     },
     drop: async (paths) => {
       const ok = await call("tool_filter", tid, paths);
-      if (ok && ok.length) { addFiles(ok); if (ok.length < paths.length) toast(`${paths.length - ok.length} fichier(s) ignoré(s) : pas pour cet outil.`); }
+      if (ok && ok.length) { addFiles(ok); if (ok.length > paths.length) toast(`${ok.length} fichiers ajoutés (dossiers et sous-dossiers compris).`); else if (ok.length < paths.length) toast(`${paths.length - ok.length} fichier(s) ignoré(s) : pas pour cet outil.`); }
       else toast(isFolder ? "Dépose un dossier." : `Cet outil prend : ${t.accept_label}.`, true);
     },
   };

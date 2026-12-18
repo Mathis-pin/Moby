@@ -1357,6 +1357,29 @@ def _dialog_open(multiple, types):
     return paths
 
 
+_SKIP_DIRS = {"__pycache__", "node_modules", "$recycle.bin", "system volume information", ".git", ".svn"}
+WALK_MAX = 5000
+
+
+def walk_files(folder, keep=None, limit=WALK_MAX):
+    """Tous les fichiers d'un dossier et de ses sous-dossiers, dans l'ordre (dossier par dossier, noms triés comme dans
+    l'Explorateur). Les fichiers et dossiers cachés ou système sont ignorés. Chaque fichier gardé devient utilisable par la page."""
+    out = []
+    key = lambda n: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", n)]
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = sorted((d for d in dirs if not d.startswith((".", "$")) and d.lower() not in _SKIP_DIRS), key=key)
+        for n in sorted(files, key=key):
+            if n.startswith((".", "~$")) or n.lower() in ("desktop.ini", "thumbs.db"):
+                continue
+            p = os.path.join(root, n)
+            if keep is None or keep(p):
+                out.append(p)
+                _allow(p)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def _dialog_folder():
     import webview
     try:
@@ -1378,6 +1401,17 @@ def convert_pick():
     return _conv_add(paths, True)
 
 
+CONV_EXTS = tuple(sorted(set(VIDEO_EXT + AUDIO_EXT + IMAGE_EXT + (".pdf",))))
+
+
+def convert_pick_dir():
+    d = _dialog_folder()
+    if not d:
+        return 0
+    _allow(d)
+    return _conv_add([d], True)
+
+
 def convert_add_paths(paths):
     """Fichiers déposés sur la fenêtre : seulement ceux que Python a vus passer (dépôt, dialogue, appli)."""
     return _conv_add(paths, False)
@@ -1390,6 +1424,10 @@ def _conv_add(paths, trusted):
         if trusted or _is_allowed(p):
             if os.path.isfile(p):
                 ok.append(p)
+            elif os.path.isdir(p):
+                ok += walk_files(p, lambda q: q.lower().endswith(CONV_EXTS), 2000 - len(ok))
+        if len(ok) >= 2000:
+            break
     if CORE.conv.running:
         return 0
     CORE.conv_kept = False
@@ -2129,8 +2167,12 @@ def _paths_ok(t, paths, need_accept=True):
         elif os.path.isdir(p):
             if t["id"] in ("archive", "coffre", "code_protect"):
                 out.append(p)
-        elif not need_accept or TL.accepts(t, p):
+            else:                                   # un dossier = tous les fichiers utiles qu'il contient, sous-dossiers compris
+                out += [q for q in walk_files(p, (lambda q: TL.accepts(t, q)) if need_accept else None, 5000 - len(out)) if q not in out]
+        elif (not need_accept or TL.accepts(t, p)) and p not in out:
             out.append(p)
+        if len(out) >= 5000:
+            break
     return out
 
 
@@ -2144,6 +2186,16 @@ def tool_pick(tid):
     exts = [e for a in t["accept"] for e in TL.EXT.get(a, ())]
     types = ((f"{', '.join(TL.FAMILY_LABEL[a] for a in t['accept'])} ({_pattern(exts)})",) if exts else ()) + ("Tous les fichiers (*.*)",)
     return _paths_ok(t, _dialog_open(t["multi"], types))
+
+
+def tool_pick_dir(tid):
+    """Bouton « Choisir un dossier » : le dossier entier, sous-dossiers compris."""
+    t = _tool(tid)
+    d = _dialog_folder()
+    if not d:
+        return []
+    _allow(d)
+    return _paths_ok(t, [d])
 
 
 def tool_pick_field(tid, key):
@@ -2674,7 +2726,7 @@ def dictee_set(values):
 
 
 def voice_list():
-    return [{**v, "url": MEDIA.url(VX.voice_path(v["id"])) if MEDIA else ""} for v in VX.voices()]
+    return [{**v, "url": MEDIA.url(VX.preview_path(v["id"])) if MEDIA else ""} for v in VX.voices()]
 
 
 def voice_rename(vid, name):
@@ -2699,7 +2751,12 @@ def voice_keep(jid, i, name):
         p = t["paths"][int(i)]
     except Exception:
         return ""
-    return VX.save_voice(p, _txt(name, 60), "design", t["desc"], t["text"]) if os.path.isfile(p) else ""
+    if not os.path.isfile(p):
+        return ""
+    if t.get("refs"):                                 # voix avec accent : on garde la version dans sa langue, qui porte l'accent
+        r = t["refs"][int(i)]
+        return VX.save_voice(r, _txt(name, 60), "design", t["desc"], t["ref_text"], preview=p) if os.path.isfile(r) else ""
+    return VX.save_voice(p, _txt(name, 60), "design", t["desc"], t["text"])
 
 
 def voice_speech(jid):
@@ -2810,12 +2867,12 @@ API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_r
        vault_status, vault_create, vault_unlock, vault_lock, vault_list, vault_get, vault_save, vault_delete, vault_change, vault_generate, vault_strength, vault_copy, vault_pick_import, vault_import,
        task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
-       history_clear, convert_pick, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
+       history_clear, convert_pick, convert_pick_dir, convert_add_paths, convert_remove, convert_clear, convert_start, convert_choose_dir,
        convert_reset_dir, convert_open, upscale_videos, upscale_pick, upscale_model_info, upscale_settings,
        upscale_preview, upscale_start, upscale_result, preview_meta, preview_view, fx_text, library_state,
        library_install, library_download, library_delete, library_remove_engine, library_engine_size,
        settings_get, settings_set, settings_choose_dir, updates_check, updates_rollback, updates_log,
-       open_dependencies, app_update_check, app_update_install, app_update_restart, tool_pick, tool_pick_field,
+       open_dependencies, app_update_check, app_update_install, app_update_restart, tool_pick, tool_pick_dir, tool_pick_field,
        tool_filter, tool_inspect, tool_preview, tool_start, tool_job, tool_output, tasks_clear, set_theme,
        ia_state, ia_install, ia_remove, tool_needs, image_view, erase_start, tool_output_path, editor_open, editor_save,
        reveal, screen_capture, capture_load, capture_sensitive, color_at, capture_save, rec_mics, rec_start, rec_stop,

@@ -637,7 +637,7 @@ def voices():
         d = read_json(os.path.join(VOICES_DIR, i, "voix.json"), None)
         if isinstance(d, dict) and os.path.isfile(os.path.join(VOICES_DIR, i, "voix.wav")):
             out.append({"id": i, "name": d.get("name") or "Voix", "kind": d.get("kind") or "design", "desc": d.get("desc") or "",
-                        "created": d.get("created") or 0, "text": d.get("text") or "", "info": d.get("info") or ""})
+                        "created": d.get("created") or 0, "text": d.get("text") or "", "info": d.get("info") or "", "accent": bool(d.get("accent"))})
     return sorted(out, key=lambda v: -v["created"])
 
 
@@ -653,14 +653,24 @@ def voice_path(vid):
     return os.path.join(VOICES_DIR, re.sub(r"[^a-z0-9]", "", str(vid))[:20], "voix.wav")
 
 
-def save_voice(wav, name, kind, desc="", text="", info=""):
+def save_voice(wav, name, kind, desc="", text="", info="", preview=""):
+    """wav : l'enregistrement que le modèle prolonge (pour un accent : la voix dans sa langue) ; preview : ce que tu entends dans la liste."""
     vid = format(int(time.time() * 1000), "x")
     d = os.path.join(VOICES_DIR, vid)
     os.makedirs(d, exist_ok=True)
     shutil.copyfile(wav, os.path.join(d, "voix.wav"))
+    if preview and os.path.isfile(preview):
+        shutil.copyfile(preview, os.path.join(d, "apercu.wav"))
     name = " ".join(str(name or "").split())[:40] or ("Ma voix" if kind == "clone" else "Nouvelle voix")
-    write_json(os.path.join(d, "voix.json"), {"name": name, "kind": kind, "desc": desc[:400], "text": text[:2000], "info": info, "created": time.time()})
+    write_json(os.path.join(d, "voix.json"), {"name": name, "kind": kind, "desc": desc[:400], "text": text[:2000], "info": info, "created": time.time(),
+                                             "accent": bool(preview)})
     return vid
+
+
+def preview_path(vid):
+    p = voice_path(vid)
+    q = os.path.join(os.path.dirname(p), "apercu.wav")
+    return q if os.path.isfile(q) else p
 
 
 def rename_voice(vid, name):
@@ -723,18 +733,58 @@ def t_voice_design(ctx, files, o):
         raise ToolError("Décris la voix : homme ou femme, âge, accent, grave ou aiguë… ou écris-le avec tes mots.")
     d = _project()
     text = " ".join((o["sample"] or SAMPLE).split())[:400]
-    parts = [{"text": spoken_fr(text) if looks_french(text) else text, "style": en, "seed": random.randrange(1, 10 ** 6), "out": os.path.join(d, f"essai_{i}.wav")}
-             for i in range(3)]
+    said = spoken_fr(text) if looks_french(text) else text
+    native = NATIVE.get(o.get("accent") or "")
+    seeds = [random.randrange(1, 10 ** 6) for _ in range(3)]
+    takes = {"desc": _desc_fr(o), "text": said, "en": en}
+    if native:
+        # un accent étranger : la voix parle d'abord sa langue, puis elle lit le français en gardant sa prononciation
+        lang, sentence = native
+        base = describe(dict(o, accent=""))
+        style = ", ".join(x for x in (base, f"native {lang} speaker, speaking {lang}") if x)
+        refs = [{"text": sentence, "style": style, "seed": s, "out": os.path.join(d, f"natif_{i}.wav")} for i, s in enumerate(seeds)]
+        parts = [{"text": said, "ref": r["out"], "ref_text": sentence, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")}
+                 for i, (r, s) in enumerate(zip(refs, seeds))]
+        msg = ["La voix apprend sa langue…"] * 3 + [f"Proposition {k} sur 3…" for k in (1, 2, 3)]
 
-    def on(e):
-        if e["ev"] == "part":
-            ctx.step(10 + 88 * (e["i"] + 1) / 3, f"Proposition {min(3, e['i'] + 2)} sur 3…" if e["i"] < 2 else "Presque fini…")
-    ctx.step(5, "Préparation…")
-    ENGINE.run(ctx, {"op": "tts", "parts": parts, "cfg": 2.5, "steps": 14}, on)
+        def on(e):
+            if e["ev"] == "part":
+                k = e["i"] + 1 + (3 if e.get("second") else 0)
+                ctx.step(8 + 88 * k / 6, msg[min(5, k)] if k < 6 else "Presque fini…")
+        ctx.step(5, "La voix apprend sa langue…")
+        ENGINE.run(ctx, {"op": "tts", "parts": refs, "cfg": 2.0, "steps": 30}, on)
+        ENGINE.run(ctx, {"op": "tts", "parts": parts, "cfg": 2.0, "steps": 30}, lambda e: on(dict(e, second=True)))
+        takes.update(refs=[r["out"] for r in refs], ref_text=sentence)
+    else:
+        parts = [{"text": said, "style": en, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")} for i, s in enumerate(seeds)]
+
+        def on(e):
+            if e["ev"] == "part":
+                ctx.step(10 + 88 * (e["i"] + 1) / 3, f"Proposition {min(3, e['i'] + 2)} sur 3…" if e["i"] < 2 else "Presque fini…")
+        ctx.step(5, "Préparation…")
+        ENGINE.run(ctx, {"op": "tts", "parts": parts, "cfg": 2.0, "steps": 30}, on)
     for p in parts:
-        _level(p["out"], -20)
-    ctx.job.report["takes"] = {"paths": [p["out"] for p in parts], "desc": _desc_fr(o), "text": parts[0]["text"], "en": en}
+        try:
+            _write(p["out"], finish(_read(p["out"]), -20)[:, 0])
+        except Exception as e:
+            log_error(f"finition voix: {e!r}")
+            _level(p["out"], -20)
+    takes["paths"] = [p["out"] for p in parts]
+    ctx.job.report["takes"] = takes
     ctx.say("Trois propositions à écouter. Garde celle qui te plaît, ou relance pour en avoir d'autres.")
+
+
+# accents étrangers : phrase dite d'abord dans la langue (la méthode qui garde vraiment l'accent)
+NATIVE = {
+    "de": ("German", "Guten Tag, ich freue mich sehr, Sie kennenzulernen. Setzen Sie sich, nehmen Sie sich Zeit, und lassen Sie mich Ihnen eine Geschichte erzählen."),
+    "en": ("British English", "Hello, it's a real pleasure to meet you. Have a seat, take your time, and let me tell you a story that's a little bit strange."),
+    "us": ("American English", "Hey, it's really great to meet you. Have a seat, take your time, and let me tell you a story that's a little bit strange."),
+    "it": ("Italian", "Buongiorno, è un vero piacere conoscerla. Si sieda, si prenda il suo tempo, e mi lasci raccontare una storia un po' strana."),
+    "es": ("Spanish", "Buenos días, es un verdadero placer conocerle. Siéntese, tómese su tiempo, y déjeme contarle una historia un poco extraña."),
+    "ru": ("Russian", "Добрый день, очень приятно с вами познакомиться. Присаживайтесь, не торопитесь, и позвольте мне рассказать вам одну странную историю."),
+    "jp": ("Japanese", "こんにちは、お会いできてとても嬉しいです。どうぞお座りください。少し不思議なお話をさせてください。"),
+    "ar": ("Arabic", "مرحبا، يسعدني جدا أن أتعرف عليك. تفضل بالجلوس، وخذ وقتك، ودعني أحكي لك قصة غريبة بعض الشيء."),
+}
 
 
 def _desc_fr(o):
@@ -765,6 +815,12 @@ def _write(path, x, args=("-c:a", "pcm_s24le"), tags=()):
                        input=x.tobytes(), capture_output=True, creationflags=O.NO_WINDOW, timeout=1800)
     if r.returncode:
         raise ToolError("Écriture impossible : " + r.stderr.decode(errors="replace")[-200:])
+
+
+def finish(x, lufs):
+    """Finition studio d'une voix générée : souffle retiré, fréquences remises d'aplomb (aigus étouffés par le clonage), « s » adoucis."""
+    y, _ = son.voice_chain(np.repeat(x, 2, axis=1) if x.ndim == 2 and x.shape[1] == 1 else x, 48000, "ia", 0.6, 0.85, 0.4, 0.8, 0.0, lufs, max_gr=8.0)
+    return y
 
 
 def _level(path, lufs):
@@ -864,7 +920,7 @@ def t_voice_clone(ctx, files, o):
 # --------------------------------------------------------------------------
 # Voix off
 # --------------------------------------------------------------------------
-QUALITY = {"fast": 7, "normal": 10, "best": 20}
+QUALITY = {"fast": 10, "normal": 25, "best": 50}        # passes du modèle : en dessous de 25, le son perd en finesse
 FMT = {"wav": (".wav", ["-c:a", "pcm_s24le"]), "mp3": (".mp3", ["-c:a", "libmp3lame", "-b:a", "256k"]), "m4a": (".m4a", ["-c:a", "aac", "-b:a", "256k"])}
 AI_TAG = ("-metadata", "comment=Voix générée par IA (Moby)")
 
@@ -915,7 +971,11 @@ def assemble(pr, out):
         if s.get("after"):
             xs.append(np.zeros((int(s["after"] * 48000), 1), np.float32))
     x = np.concatenate(xs).astype(np.float32)
-    y, _, _, _ = son.limiter(np.repeat(x, 2, axis=1), 48000, pr["lufs"], -1.5, 6.0)
+    # le fichier est en mono : on vise le volume mesuré sur une seule voie (+3 dB par rapport aux deux voies identiques)
+    if pr.get("finish", True) and len(x) > 48000:
+        y = finish(x, pr["lufs"] + 3.01)
+    else:
+        y, _, _, _ = son.limiter(np.repeat(x, 2, axis=1), 48000, pr["lufs"] + 3.01, -1.5, 6.0)
     ext, args = FMT[pr["fmt"]]
     _write(out, y[:, 0], args, AI_TAG)
     pr["times"] = times
@@ -939,6 +999,7 @@ def _segments(pr):
               F("gap", "Pause entre les phrases (s)", "number", 0.35, min=0, max=3, step=0.05),
               F("lufs", "Volume", "seg", "-16", options=[["-16", "Voix off, podcast"], ["-14", "YouTube, TikTok"], ["-23", "Télé"]]),
               F("check", "Relire chaque phrase et refaire les ratées", "toggle", True),
+              F("finish", "Finition studio (souffle, fréquences, « s »)", "toggle", True),
               F("srt", "Créer aussi les sous-titres (SRT)", "toggle", False),
               F("fmt", "Fichier", "seg", "wav", options=[["wav", "WAV"], ["mp3", "MP3"], ["m4a", "M4A"]]),
               F("name", "Nom du fichier", "text", ""), F("_dir", "Dossier", "dir", "")])
@@ -954,8 +1015,8 @@ def t_voice_over(ctx, files, o):
         raise ToolError("Il n'y a rien à lire dans ce texte.")
     d = _project()
     fr = looks_french(text)
-    pr = {"dir": d, "voice": v["id"], "cfg": {"light": 1.8, "normal": 2.3, "strong": 3.0}[o["force"]], "steps": QUALITY[o["quality"]],
-          "gap": float(o["gap"]), "lufs": float(o["lufs"]), "fmt": o["fmt"], "srt": bool(o["srt"]), "parts": []}
+    pr = {"dir": d, "voice": v["id"], "cfg": {"light": 1.8, "normal": 2.0, "strong": 2.6}[o["force"]], "steps": QUALITY[o["quality"]],
+          "gap": float(o["gap"]), "lufs": float(o["lufs"]), "fmt": o["fmt"], "srt": bool(o["srt"]), "finish": bool(o.get("finish", True)), "parts": []}
     for i, s in enumerate(parts):
         snd = _TAG.findall(s["text"])
         clean = s["text"]
@@ -999,7 +1060,7 @@ def _generate(ctx, pr, v, idx, span):
             ctx.step(a + (b - a) * done / tot, f"Réplique {min(k, len(idx))} sur {len(idx)}…")
     ctx.step(a, f"Réplique 1 sur {len(idx)}…" if len(idx) > 1 else "Génération…")
     req = [{"text": pr["parts"][i]["text"], "style": pr["parts"][i]["style"], "seed": pr["parts"][i]["seed"], "out": pr["parts"][i]["out"],
-            "ref": v["wav"], "ref_text": v["text"]} for i in idx]
+            "ref": v["wav"], "ref_text": v["text"], "keep": v.get("accent")} for i in idx]
     ENGINE.run(ctx, {"op": "tts", "parts": req, "cfg": pr["cfg"], "steps": pr["steps"]}, on)
     del t0
 
