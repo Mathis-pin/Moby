@@ -20,6 +20,11 @@ import son as S
 
 SR = 48000
 SEG = 22.0                                        # secondes écoutées en boucle
+LISTEN = -16.0                                    # volume d'écoute commun à l'original et à Moby (LUFS)
+
+
+class _Stale(Exception):
+    """Un réglage plus récent est arrivé : le rendu en cours est abandonné."""
 WORK = os.path.join(O.WORK_DIR, "studio")
 PRESETS = os.path.join(O.DEP_DIR, "presets")
 
@@ -130,13 +135,16 @@ class Session:
         self.plan = None                                    # analyse du morceau entier pour le mastering
         self.n = 0
         self.seg = (0, 0)
-        self.gen = 0                                        # numéro du dernier réglage demandé
+        self.gen = 0                                        # numéro du dernier rendu demandé (réglage ou passage)
+        self.pgen = 0                                       # numéro du dernier réglage (le morceau entier en dépend)
         self.done_gen = -1
         self.files_out = {}                                 # rendu prêt : {"orig": chemin, "moby": chemin}
         self.detail = []
         self.ms = 0
         self.export = None                                  # {"state", "pct", "text", "paths"}
         self.peaks = []
+        self.full = {}                                      # morceau entier rendu pour le dernier réglage : {"gen", "moby", "pct"}
+        self.orig_full = None
         self.want = threading.Event()
         self.alive = True
         threading.Thread(target=self._run, daemon=True).start()
@@ -158,6 +166,8 @@ class Session:
                     continue
                 self.want.clear()
                 self._render()
+                if not self.want.is_set() and self.done_gen == self.gen and self.full.get("gen") != self.pgen:
+                    self._render_full()
         except Exception as e:
             O.log_error(f"Studio : {e}")
             self.phase, self.error = "error", str(e) if isinstance(e, S.ToolError) else "Le Studio n'a pas pu préparer ces fichiers."
@@ -244,12 +254,11 @@ class Session:
         if gen != self.gen:                                  # un réglage plus récent attend : on ne publie pas celui-ci
             self.want.set()
             return
-        lv = min(-14.0, S.loudness(orig, SR)["I"], S.loudness(y, SR)["I"])
-        po = os.path.join(self.dir, "orig.wav")
+        po = os.path.join(self.dir, f"orig_{self.seg[0]}.wav")
         pm = os.path.join(self.dir, f"moby_{gen}.wav")
         if not os.path.exists(po):
-            S.save(po, _at(orig, lv), SR, S.ENC["wav16"][1])
-        S.save(pm, _at(y, lv), SR, S.ENC["wav16"][1])
+            S.save(po, _at(orig, LISTEN), SR, S.ENC["wav16"][1])
+        S.save(pm, _at(y, LISTEN), SR, S.ENC["wav16"][1])
         old = self.files_out.get("moby")
         self.files_out = {"orig": po, "moby": pm}
         self.done_gen, self.ms = gen, int((time.time() - t0) * 1000)
@@ -260,6 +269,67 @@ class Session:
                 os.remove(old)
             except OSError:
                 pass
+
+    def _render_full(self):
+        """Le morceau entier avec le dernier réglage, en fond : pour écouter n'importe où et naviguer. Abandonné dès qu'un
+        réglage change (le passage en boucle reste prioritaire)."""
+        with self.lock:
+            gen, P = self.pgen, dict(self.P)
+        self.full = {"gen": gen, "pct": 0, "moby": None}
+
+        def say(p, t):
+            if self.pgen != gen or not self.alive:
+                raise _Stale()
+            self.full["pct"] = round(p)
+        try:
+            if self.orig_full is None:
+                po = os.path.join(self.dir, "orig_full.wav")
+                S.save(po, _at(self.raw, LISTEN), SR, S.ENC["wav16"][1])
+                self.orig_full = po
+            if self.kind == "mix":
+                y, _ = S.mix_render(self.prep, self._mixP(), say=lambda p, t: say(p * 0.55, t))
+            else:
+                y = self.src
+            if P["m_on"]:
+                y, _ = S.master(y, SR, None, **self._mkw(), extra=self._mextra(True), say=lambda p, t: say(55 + p * 0.43, t))
+            say(99, "")
+            pm = os.path.join(self.dir, f"full_{gen}.wav")
+            S.save(pm, _at(y, LISTEN), SR, S.ENC["wav16"][1])
+            self.full_peaks = _peaks(y, 4000)
+            self.full = {"gen": gen, "pct": 100, "moby": pm}
+            for f in os.listdir(self.dir):                       # anciens rendus complets
+                if f.startswith("full_") and f != os.path.basename(pm):
+                    try:
+                        os.remove(os.path.join(self.dir, f))
+                    except OSError:
+                        pass
+        except _Stale:
+            self.want.set()
+
+    def peaks_at(self, t0, t1, n):
+        """Forme d'onde de chaque piste entre t0 et t1 (secondes), en n points : pour le zoom."""
+        a, b = int(max(0, t0) * SR), int(min(self.n / SR, t1) * SR)
+        n = int(max(50, min(4000, n)))
+        if b - a < n:
+            return []
+        def pk(x):
+            m = np.abs(x[a:b]).max(axis=1) if x.ndim == 2 else np.abs(x[a:b])
+            k = len(m) // n
+            return m[: k * n].reshape(n, k).max(axis=1)
+        out = []
+        if self.kind == "mix" and self.prep:
+            for q in self.prep["tracks"]:
+                if q.get("silent"):
+                    out.append({"name": q["name"], "role": q["role"], "v": []})
+                    continue
+                v = pk(q["x"])
+                top = float(np.percentile(np.abs(q["x"]).max(axis=1)[:: 64], 99.9)) + 1e-9
+                out.append({"name": q["name"], "role": q["role"], "v": [round(float(min(1, x / top)), 3) for x in v]})
+        else:
+            v = pk(self.src)
+            top = float(v.max()) + 1e-9
+            out.append({"name": os.path.basename(self.files[0]), "role": "", "v": [round(float(x / top), 3) for x in v]})
+        return out
 
     # -- appelés par l'interface
     def set(self, values):
@@ -272,6 +342,7 @@ class Session:
                 elif k in self.P and not isinstance(self.P[k], (dict, list)):
                     self.P[k] = v if isinstance(self.P[k], str) or isinstance(v, str) else (bool(v) if isinstance(self.P[k], bool) else float(v))
             self.gen += 1
+            self.pgen += 1
             if any(k in (values or {}) for k in ("m_style", "m_eq", "m_low", "m_high", "m_width")):
                 self.plan = None                                # l'équilibre visé change : on refait l'analyse
             self.want.set()
@@ -281,17 +352,18 @@ class Session:
         L = int(SEG * SR)
         a = int(max(0, min(self.n - L, float(start_s) * SR)))
         self.seg = (a, min(self.n, a + L))
-        try:
-            os.remove(os.path.join(self.dir, "orig.wav"))
-        except OSError:
-            pass
         with self.lock:
             self.gen += 1
         self.want.set()
 
     def state(self):
+        fl = self.full if self.full.get("gen") == self.pgen else {"pct": 0}
+        files = dict(self.files_out)
+        if fl.get("moby") and self.orig_full:
+            files.update(full_orig=self.orig_full, full_moby=fl["moby"])
         return {"id": self.id, "kind": self.kind, "phase": self.phase, "pct": round(self.pct), "text": self.text, "error": self.error,
-                "gen": self.gen, "done": self.done_gen, "files": self.files_out, "ms": self.ms, "values": self.P,
+                "gen": self.gen, "done": self.done_gen, "files": files, "ms": self.ms, "values": self.P,
+                "full": {"ready": bool(fl.get("moby")), "pct": fl.get("pct", 0)},
                 "seg": [self.seg[0] / SR, self.seg[1] / SR], "dur": self.n / SR, "peaks": self.peaks,
                 "detail": self.detail[:60], "export": self.export,
                 "tracks": [{"name": t["name"], "role": t["role"]} for t in self.tracks] if self.kind == "mix" else [],

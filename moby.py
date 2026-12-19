@@ -2778,6 +2778,15 @@ def studio_set(sid, values):
     return s.set(values if isinstance(values, dict) else {}) if s else None
 
 
+def studio_peaks(sid, t0, t1, n):
+    s = STU.get(_txt(sid, 20))
+    try:
+        return s.peaks_at(float(t0), float(t1), int(n)) if s else []
+    except Exception as e:
+        log_error(f"Studio, forme d'onde : {e}")
+        return []
+
+
 def studio_seek(sid, start):
     s = STU.get(_txt(sid, 20))
     if s:
@@ -2991,7 +3000,7 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        watch_list, watch_add, watch_remove, after_set, compare_view,
        recipe_list, recipe_save, recipe_delete, wifi_here, mix_roles, dictee_state, dictee_set, voice_list, voice_rename, voice_delete,
        voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place,
-       studio_pick, studio_pick_dir, studio_open, studio_state, studio_set, studio_seek, studio_export, studio_close,
+       studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_set, studio_seek, studio_export, studio_close,
        studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import]
 
 

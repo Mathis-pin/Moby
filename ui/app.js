@@ -2408,7 +2408,6 @@ PAGES.voices = (root) => {
 PAGES.studio = (root) => {
   const S = SAVED.studio || (SAVED.studio = {files: [], roles: {}, sid: null, fields: null, playing: false, ab: "moby"});
   S.locks = S.locks || {};
-  S.mode = S.mode || "listen";
   const ROLES = (TOOL.mixage && (TOOL.mixage.fields.find((f) => f.key === "tracks") || {}).roles) || [];
   root.appendChild(pageHead("audio", "Studio", "Réglé tout seul, puis à ton oreille, en direct. Rien n'est enregistré avant que tu le décides.",
     "wave", btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio"))));
@@ -2466,18 +2465,20 @@ PAGES.studio = (root) => {
     const status = el("span", {class: "muted small"});
     const playB = btn("", {cls: "primary iconbtn", icon: "resume", title: "Lecture (barre d'espace)"}, () => S.playing ? pause() : play());
     const ab = seg([["orig", S.kind === "mix" ? "Pistes brutes" : "Original"], ["moby", "Moby"]], S.ab, (v) => { S.ab = v; vol(); });
-    const cv = el("canvas", {class: "wave", width: 1200, height: 110});
-    const modeSeg = S.kind === "mix" ? seg([["listen", "Écouter un passage"], ["zone", "Poser un double ou un effet"]], S.mode, (v) => { S.mode = v; hint.textContent = HINT[v]; }) : null;
-    const HINT = {listen: "Clique sur la forme d'onde pour écouter un autre passage (joué en boucle, au même volume pour « Moby » et l'original).",
-      zone: "Glisse sur la forme d'onde pour sélectionner une phrase : une deuxième voix y est ajoutée. Tu choisis ensuite le type et la quantité."};
-    const hint = el("span", {class: "muted small", text: HINT[S.mode]});
-    const pos = el("div", {class: "muted small", style: "font-variant-numeric:tabular-nums;min-width:110px;text-align:right"});
-    const player = el("div", {class: "card col", style: "gap:12px"},
-      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, el("div", {class: "spacer"}), status),
-      modeSeg, cv, el("div", {class: "row"}, hint, el("div", {class: "spacer"}), pos));
+    const tl = timeline();
+    const fullInfo = el("span", {class: "muted small"});
+    const pos = el("div", {class: "muted small", style: "font-variant-numeric:tabular-nums;min-width:96px;text-align:right"});
+    const zoomRow = el("div", {class: "row", style: "gap:6px"},
+      btn("", {cls: "sm iconbtn ghost", icon: "minus", title: "Dézoomer (Ctrl + molette)"}, () => tl.zoom(1.6)),
+      btn("", {cls: "sm iconbtn ghost", icon: "plus", title: "Zoomer (Ctrl + molette)"}, () => tl.zoom(1 / 1.6)),
+      btn("Tout le morceau", {cls: "sm ghost"}, () => tl.view(0, S.dur)), fullInfo);
+    const player = el("div", {class: "card col", style: "gap:10px"},
+      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, pos, el("div", {class: "spacer"}), status),
+      tl.el, el("div", {class: "row", style: "gap:10px"}, zoomRow, el("div", {class: "spacer"}),
+        el("span", {class: "muted small", text: "Clique pour écouter depuis là · glisse sur une voix pour y poser un double ou un effet · Ctrl + molette : zoom · Maj + molette : défiler"})));
     const regBox = el("div", {class: "col", style: "gap:8px"});
     const regCard = S.kind === "mix" ? el("div", {class: "card col", style: "gap:12px"}, el("div", {class: "row"}, el("h2", {text: "Doubles et effets sur la voix"}), el("div", {class: "spacer"}),
-      el("span", {class: "muted small", text: "Choisis « Poser un double ou un effet », puis glisse sur la forme d'onde."})), regBox) : null;
+      el("span", {class: "muted small", text: "Glisse sur la ligne d'une voix, dans la vue en pistes, pour en poser un."})), regBox) : null;
     const trackBox = el("div", {class: "col", style: "gap:6px"});
     const autoB = btn("Tout remettre en automatique", {cls: "sm ghost", icon: "undo"}, () => { const d = {}; for (const f of S.fields) if (f.key in S.auto) d[f.key] = S.auto[f.key]; if (S.kind === "mix") { d.tracks = {}; d.roles = {}; } S.locks = {}; send(d, true); });
     const fieldsBox = el("div", {class: "studio-groups"});
@@ -2495,29 +2496,14 @@ PAGES.studio = (root) => {
         el("p", {class: "muted small", style: "margin:0", text: "Écrit le morceau entier en WAV 24 bits à côté de tes fichiers (le mix, et le master s'il est activé). Tu peux continuer à régler et réenregistrer : rien n'est écrasé."}),
         el("div", {class: "row"}, saveB), expBox),
       detailBox);
-    ui = {prog, status, playB, cv, pos, fieldsBox, presetsBox, expBox, detailBox, saveB, regBox, trackBox};
+    ui = {prog, status, playB, tl, pos, fullInfo, fieldsBox, presetsBox, expBox, detailBox, saveB, regBox, trackBox};
     S.tracksInfo = st.tracks || []; S.fx = st.fx_kinds || []; S.roleOpts = st.roles || ROLES;
     S.auto = S.auto && S.auto._sid === S.sid ? S.auto : Object.assign({_sid: S.sid}, st.values);
     S.values = Object.assign({}, st.values);
-    const tAt = (e) => { const b = cv.getBoundingClientRect(); return Math.max(0, Math.min(S.dur, (e.clientX - b.left) / b.width * S.dur)); };
-    let dragA = null;
-    cv.addEventListener("mousedown", (e) => { if (!S.dur) return; if (S.mode === "zone") { dragA = tAt(e); S.drag = [dragA, dragA]; } });
-    cv.addEventListener("mousemove", (e) => { if (dragA !== null) { S.drag = [Math.min(dragA, tAt(e)), Math.max(dragA, tAt(e))]; if (last) drawWave(last); } });
-    window.addEventListener("mouseup", S.up = (e) => {
-      if (dragA === null) return;
-      const [a, b] = S.drag; dragA = null; S.drag = null;
-      if (b - a < 0.3) { toast("Sélection trop courte : glisse sur toute la phrase.", true); if (last) drawWave(last); return; }
-      const r = {id: Date.now().toString(36), start: Math.round(a * 100) / 100, end: Math.round(b * 100) / 100, type: "double", amount: 0.6};
-      S.values.regions = (S.values.regions || []).concat([r]);
-      send({regions: S.values.regions}); drawRegions();
-      if (last && (a < last.seg[0] || b > last.seg[1])) { call("studio_seek", S.sid, Math.max(0, a - 3)); S.seekWait = true; }
-    });
-    cv.addEventListener("click", (e) => {
-      if (!S.dur || S.mode !== "listen") return;
-      call("studio_seek", S.sid, Math.max(0, tAt(e) - 11)); S.seekWait = true; status.textContent = "Nouveau passage…";
-    });
-    drawFields(); drawPresets(); drawRegions(); update(st);
+    drawFields(); drawPresets(); drawRegions(); update(st); tl.view(0, st.dur);
     clearInterval(poll); poll = setInterval(tick, 400);
+    const raf = () => { if (!alive || !ui) return; if (S.playing) { ui.tl.draw(); ui.pos.textContent = clock(now()) + " / " + clock(S.dur || 0); } requestAnimationFrame(raf); };
+    requestAnimationFrame(raf);
   }
   function fmtV(f, v) {
     if (f.type !== "range") return "";
@@ -2597,7 +2583,7 @@ PAGES.studio = (root) => {
     const R = S.values.regions || [];
     if (!R.length) { box.appendChild(el("p", {class: "muted", style: "margin:0", text: "Aucun pour l'instant. Exemple : sélectionne une phrase à renforcer, Moby crée une deuxième voix derrière, un peu décalée et un peu différente."})); return; }
     R.slice().sort((a, b) => a.start - b.start).forEach((r) => {
-      const kind = select(S.fx, r.type, (v) => { r.type = v; send({regions: R}); drawWave(last); });
+      const kind = select(S.fx, r.type, (v) => { r.type = v; send({regions: R}); ui.tl.draw(); });
       kind.classList.add("sm");
       const am = el("input", {type: "range", min: 0, max: 100, step: 5, value: Math.round(r.amount * 100), title: "Quantité", style: "width:140px"});
       const fill = () => am.style.setProperty("--p", am.value + "%"); fill();
@@ -2605,7 +2591,7 @@ PAGES.studio = (root) => {
       box.appendChild(el("div", {class: "track"}, el("b", {text: clock(r.start) + " – " + clock(r.end)}),
         el("div", {class: "row", style: "gap:6px;flex-wrap:nowrap"}, kind, el("span", {class: "muted small", text: "Quantité"}), am,
           btn("Écouter", {cls: "sm ghost", icon: "resume"}, () => { call("studio_seek", S.sid, Math.max(0, r.start - 3)); S.seekWait = true; }),
-          btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Retirer"}, () => { S.values.regions = R.filter((x) => x !== r); send({regions: S.values.regions}); drawRegions(); drawWave(last); }))));
+          btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Retirer"}, () => { S.values.regions = R.filter((x) => x !== r); send({regions: S.values.regions}); drawRegions(); ui.tl.draw(); }))));
     });
   }
   // un curseur qui bouge envoie au plus un réglage toutes les 250 ms ; le moteur ne rend que le dernier
@@ -2634,53 +2620,183 @@ PAGES.studio = (root) => {
   }
 
   // ---------------------------------------------------------------- lecture en boucle, sans coupure quand le rendu change
+  // ---------------------------------------------------------------- lecture : morceau entier si prêt, sinon le passage en boucle
   function stopAudio() { S.playing = false; if (A) { A.o.pause(); A.m.pause(); } A = null; last = null; }
   function vol() { if (!A) return; A.o.volume = S.ab === "orig" ? 1 : 0; A.m.volume = S.ab === "moby" ? 1 : 0; }
-  function play() { if (!A) return; stopSound(); S.playing = true; A.m.currentTime = A.o.currentTime; A.o.play().catch(() => {}); A.m.play().catch(() => {}); vol(); playIcon(ui.playB, true); }
-  function pause() { S.playing = false; if (A) { A.o.pause(); A.m.pause(); } playIcon(ui.playB, false); }
-  function swap(urls) {
-    const mk = (u) => { const a = new Audio(u); a.loop = true; a.preload = "auto"; return a; };
-    if (!A || A.ou !== urls.orig) {
-      const t = A ? A.o.currentTime : 0, was = S.playing;
-      if (A) { A.o.pause(); A.m.pause(); }
-      A = {o: mk(urls.orig), m: mk(urls.moby), ou: urls.orig, mu: urls.moby};
-      A.o.currentTime = A.m.currentTime = S.seekWait ? 0 : t; S.seekWait = false;
-      vol(); if (was) play(); return;
-    }
-    if (A.mu === urls.moby) return;
-    const n = mk(urls.moby);
-    n.addEventListener("canplaythrough", () => {
-      if (!A || A.mu === urls.moby) return;
-      n.currentTime = A.o.currentTime; const old = A.m; A.m = n; A.mu = urls.moby; vol();
-      if (S.playing) n.play().catch(() => {});
-      old.pause();
-    }, {once: true});
-    n.load();
+  function now() { if (!A) return S.cursor || 0; return (A.full ? 0 : A.seg0) + A.m.currentTime; }
+  function play() { if (!A) return; stopSound(); S.playing = true; A.o.currentTime = A.m.currentTime; A.o.play().catch(() => {}); A.m.play().catch(() => {}); vol(); playIcon(ui.playB, true); }
+  function pause() { S.cursor = now(); S.playing = false; if (A) { A.o.pause(); A.m.pause(); } playIcon(ui.playB, false); }
+  function sources(st) {
+    const u = st.urls || {};
+    if (st.full && st.full.ready && u.full_moby) return {full: true, o: u.full_orig, m: u.full_moby, seg0: 0, len: st.dur};
+    if (u.moby) return {full: false, o: u.orig, m: u.moby, seg0: st.seg[0], len: st.seg[1] - st.seg[0]};
+    return null;
   }
-  function drawWave(st) {
-    if (!st || !ui) return;
-    const cv = ui.cv, g = cv.getContext("2d"), W = cv.width, H = cv.height, p = st.peaks || [];
-    const css = getComputedStyle(document.body), ac = css.getPropertyValue("--accent").trim() || "#6a45f5", mu = css.getPropertyValue("--soft2").trim() || "#ddd";
-    g.clearRect(0, 0, W, H);
-    const a = st.seg[0] / st.dur, b = st.seg[1] / st.dur;
-    p.forEach((v, i) => { const x = i / p.length * W, on = i / p.length >= a && i / p.length <= b; g.fillStyle = on ? ac : mu; const h = Math.max(2, v * (H - 6)); g.fillRect(x, (H - h) / 2, Math.max(1, W / p.length - 1), h); });
-    for (const r of (S.values.regions || [])) { g.fillStyle = "rgba(255,170,60,.28)"; g.fillRect(r.start / st.dur * W, 0, (r.end - r.start) / st.dur * W, H); g.fillStyle = "rgba(255,140,30,.9)"; g.fillRect(r.start / st.dur * W, 0, (r.end - r.start) / st.dur * W, 4); }
-    if (S.drag) { g.fillStyle = "rgba(255,255,255,.35)"; g.fillRect(S.drag[0] / st.dur * W, 0, (S.drag[1] - S.drag[0]) / st.dur * W, H); g.strokeStyle = ac; g.strokeRect(S.drag[0] / st.dur * W, 1, (S.drag[1] - S.drag[0]) / st.dur * W, H - 2); }
-    if (A && S.playing) { const x = (a + (A.o.currentTime / (st.seg[1] - st.seg[0])) * (b - a)) * W; g.fillStyle = css.getPropertyValue("--text").trim() || "#000"; g.fillRect(x, 0, 2, H); }
+  // on change de fichiers sans couper : le nouveau démarre au même endroit du morceau, puis l'ancien s'arrête
+  function swap(src) {
+    if (!src) return;
+    if (A && A.mu === src.m && A.ou === src.o) return;
+    if (S.pending === src.m) return;
+    S.pending = src.m;
+    const mk = (u) => { const a = new Audio(u); a.loop = !src.full; a.preload = "auto"; return a; };
+    const o = mk(src.o), m = mk(src.m);
+    let n = 0;
+    const go = () => {
+      if (++n < 2 || S.pending !== src.m) return;
+      S.pending = null;
+      let t = S.jump !== undefined ? S.jump : now();
+      S.jump = undefined;
+      let rel = t - src.seg0;
+      if (rel < 0 || rel > src.len - 0.05) rel = 0;
+      o.currentTime = m.currentTime = rel;
+      const old = A;
+      A = {o, m, ou: src.o, mu: src.m, full: src.full, seg0: src.seg0, len: src.len};
+      vol();
+      if (S.playing) { o.play().catch(() => {}); m.play().catch(() => {}); }
+      if (old) { old.o.pause(); old.m.pause(); }
+      m.addEventListener("ended", () => { if (A && A.m === m) { pause(); S.cursor = 0; } });
+    };
+    o.addEventListener("canplaythrough", go, {once: true}); m.addEventListener("canplaythrough", go, {once: true});
+    o.load(); m.load();
+  }
+  // aller à un endroit : dans le morceau entier s'il est prêt, sinon on fait calculer le passage qui commence là
+  function jump(t) {
+    t = Math.max(0, Math.min(S.dur - 0.1, t));
+    S.cursor = t;
+    if (A && A.full) { A.o.currentTime = A.m.currentTime = t; return; }
+    if (A && t >= A.seg0 && t < A.seg0 + A.len - 0.5) { A.o.currentTime = A.m.currentTime = t - A.seg0; return; }
+    S.jump = t;
+    call("studio_seek", S.sid, Math.max(0, t - 1)); ui.status.textContent = "Calcul de ce passage…";
+  }
+
+  // ---------------------------------------------------------------- vue en pistes : une ligne par piste, zoom, défilement
+  function timeline() {
+    const box = el("div", {class: "tl"});
+    const ruler = el("canvas", {class: "tl-ruler", height: 26});
+    const lanesBox = el("div", {class: "tl-lanes"});
+    box.append(el("div", {class: "tl-row"}, el("div", {class: "tl-name"}), ruler), lanesBox);
+    let v0 = 0, v1 = 1, lanes = [], peaksT = null, drag = null;
+    const W = () => Math.max(200, Math.round(ruler.getBoundingClientRect().width || 900));
+    const tOf = (e, c) => { const b = c.getBoundingClientRect(); return v0 + (e.clientX - b.left) / b.width * (v1 - v0); };
+    const xOf = (t, w) => (t - v0) / (v1 - v0) * w;
+    function build() {
+      lanesBox.textContent = ""; lanes = [];
+      const info = S.kind === "mix" ? (S.tracksInfo || []) : [{name: (S.files[0] || "").split(/[\\/]/).pop(), role: ""}];
+      for (const t of info) {
+        const cv = el("canvas", {class: "tl-lane", height: 44});
+        const isVoice = t.role === "lead";
+        const TR = S.values.tracks || (S.values.tracks = {});
+        const q = () => TR[t.name] || (TR[t.name] = {});
+        const mB = S.kind === "mix" ? btn("M", {cls: "sm tl-b" + (q().mute ? " on" : ""), title: "Couper cette piste"}, () => { q().mute = !q().mute; send({tracks: TR}); build(); draw(); }) : null;
+        const sB = S.kind === "mix" ? btn("S", {cls: "sm tl-b" + (q().solo ? " on" : ""), title: "Écouter cette piste seule"}, () => { q().solo = !q().solo; send({tracks: TR}); build(); draw(); }) : null;
+        const roleName = ((S.roleOpts || []).find((r) => r[0] === t.role) || [0, ""])[1];
+        const name = el("div", {class: "tl-name", title: t.name}, el("b", {text: t.name.replace(/\.[^.]+$/, "")}), el("div", {class: "row", style: "gap:4px;flex-wrap:nowrap"},
+          el("span", {class: "muted small", text: roleName}), el("div", {class: "spacer"}), mB, sB));
+        const row = el("div", {class: "tl-row" + (isVoice ? " voice" : "") + (S.kind === "mix" && q().mute ? " off" : "")}, name, cv);
+        lanesBox.appendChild(row);
+        lanes.push({t, cv, v: [], isVoice});
+        cv.addEventListener("mousedown", (e) => { drag = {lane: lanes.find((l) => l.cv === cv), a: tOf(e, cv), b: tOf(e, cv), moved: false}; });
+      }
+      fetchPeaks();
+    }
+    window.addEventListener("mousemove", S.tlMove = (e) => {
+      if (!drag) return;
+      drag.b = tOf(e, drag.lane.cv);
+      if (Math.abs(drag.b - drag.a) > (v1 - v0) * 0.005) drag.moved = true;
+      draw();
+    });
+    window.addEventListener("mouseup", S.tlUp = () => {
+      if (!drag) return;
+      const d = drag; drag = null;
+      if (!d.moved) { jump(d.a); draw(); return; }
+      const a = Math.max(0, Math.min(d.a, d.b)), b = Math.min(S.dur, Math.max(d.a, d.b));
+      if (!d.lane.isVoice) { toast("Les doubles et effets se posent sur une ligne de voix principale.", true); draw(); return; }
+      if (b - a < 0.3) { draw(); return; }
+      const r = {id: Date.now().toString(36), start: Math.round(a * 100) / 100, end: Math.round(b * 100) / 100, type: "double", amount: 0.6};
+      S.values.regions = (S.values.regions || []).concat([r]);
+      send({regions: S.values.regions}); drawRegions();
+      if (!(A && A.full)) jump(Math.max(0, a - 1)); else draw();
+      toast("Deuxième voix posée. Change le type ou la quantité dans « Doubles et effets ».");
+    });
+    ruler.addEventListener("click", (e) => jump(tOf(e, ruler)));
+    box.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const c = lanes[0] ? lanes[0].cv : ruler, t = tOf(e, c);
+        zoomAt(t, e.deltaY > 0 ? 1.25 : 0.8);
+      } else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault();
+        const d = (e.deltaX || e.deltaY) / 800 * (v1 - v0);
+        view(v0 + d, v1 + d);
+      }
+    }, {passive: false});
+    function zoomAt(t, f) { const a = t - (t - v0) * f, b = t + (v1 - t) * f; view(a, b); }
+    function view(a, b) {
+      const d = S.dur || 1, len = Math.max(1, Math.min(d, b - a));
+      a = Math.max(0, Math.min(d - len, a)); v0 = a; v1 = a + len;
+      draw(); clearTimeout(peaksT); peaksT = setTimeout(fetchPeaks, 120);
+    }
+    async function fetchPeaks() {
+      if (!S.sid || !S.dur) return;
+      const w = W();
+      const r = await call("studio_peaks", S.sid, v0, v1, w);
+      if (!r || !r.length) return;
+      r.forEach((p, i) => { if (lanes[i]) { lanes[i].v = p.v; lanes[i].pv = [v0, v1]; } });
+      draw();
+    }
+    function draw() {
+      const css = getComputedStyle(document.body), ac = css.getPropertyValue("--accent").trim() || "#6a45f5",
+        mu = css.getPropertyValue("--muted").trim() || "#888", tx = css.getPropertyValue("--text").trim() || "#000";
+      const w = W();
+      // règle : graduations adaptées au zoom, passage calculé en boucle, tête de lecture
+      ruler.width = w; const g = ruler.getContext("2d"); g.clearRect(0, 0, w, 26);
+      const span = v1 - v0, steps = [0.5, 1, 2, 5, 10, 15, 30, 60];
+      const st = steps.find((s) => span / s <= 12) || 60;
+      g.fillStyle = mu; g.font = "11px Inter, sans-serif";
+      for (let t = Math.ceil(v0 / st) * st; t <= v1; t += st) { const x = xOf(t, w); g.fillRect(x, 16, 1, 10); g.fillText(clock(t) + (st < 1 ? "," + Math.round((t % 1) * 10) : ""), x + 3, 12); }
+      if (last && !(A && A.full)) { g.fillStyle = "rgba(255,140,30,.35)"; g.fillRect(xOf(last.seg[0], w), 20, xOf(last.seg[1], w) - xOf(last.seg[0], w), 6); }
+      const ph = xOf(now(), w);
+      for (const L of lanes) {
+        const c = L.cv; c.width = w; const h = c.height, q = c.getContext("2d"); q.clearRect(0, 0, w, h);
+        if (L.v.length && L.pv) {
+          const [p0, p1] = L.pv, n = L.v.length;
+          q.fillStyle = L.isVoice ? ac : mu;
+          for (let i = 0; i < n; i++) {
+            const t = p0 + (i + 0.5) / n * (p1 - p0); if (t < v0 || t > v1) continue;
+            const x = xOf(t, w), hh = Math.max(1, L.v[i] * (h - 6));
+            q.fillRect(x, (h - hh) / 2, Math.max(1, w / n * (v1 - v0) / (p1 - p0)), hh);
+          }
+        }
+        if (L.isVoice) for (const r of (S.values.regions || [])) {
+          const a = xOf(r.start, w), b = xOf(r.end, w); if (b < 0 || a > w) continue;
+          q.fillStyle = "rgba(255,170,60,.25)"; q.fillRect(a, 0, b - a, h); q.fillStyle = "rgba(255,140,30,.95)"; q.fillRect(a, 0, b - a, 3);
+          q.fillStyle = tx; q.font = "600 10px Inter, sans-serif"; q.fillText(((S.fx || []).find((k) => k[0] === r.type) || [0, r.type])[1].split(" (")[0], a + 4, 14);
+        }
+        if (drag && drag.lane === L && drag.moved) { const a = xOf(Math.min(drag.a, drag.b), w), b = xOf(Math.max(drag.a, drag.b), w); q.fillStyle = "rgba(120,120,255,.25)"; q.fillRect(a, 0, b - a, h); q.strokeStyle = ac; q.strokeRect(a, 1, b - a, h - 2); }
+        if (ph >= 0 && ph <= w) { q.fillStyle = tx; q.fillRect(ph, 0, 2, h); }
+      }
+      if (ph >= 0 && ph <= w) { g.fillStyle = tx; g.fillRect(ph, 0, 2, 26); }
+    }
+    // la vue suit la lecture quand la tête sort de l'écran
+    function follow() { if (S.playing) { const t = now(); if (t > v1 - (v1 - v0) * 0.02 || t < v0) view(t - (v1 - v0) * 0.05, t + (v1 - v0) * 0.95); } }
+    return {el: box, build, draw, view: (a, b) => view(a, b), zoom: (f) => zoomAt(S.playing ? now() : (v0 + v1) / 2, f), follow};
   }
   function update(st) {
     if (!ui) return;
     S.dur = st.dur; last = st;
-    if (st.tracks && st.tracks.length !== (S.tracksInfo || []).length) { S.tracksInfo = st.tracks; drawFields(); }
+    const sig = (st.tracks || []).map((t) => t.name + t.role).join("|");
+    if (st.tracks && sig !== S.tracksSig) { S.tracksSig = sig; S.tracksInfo = st.tracks; drawFields(); if (ui.built) ui.tl.build(); }
     if (st.phase === "error") { ui.prog.textContent = ""; ui.prog.append(el("b", {text: st.error})); ui.prog.classList.remove("hidden"); return; }
     const preparing = st.phase === "prepare" || st.done < 0;
     ui.prog.classList.toggle("hidden", !preparing);
     if (preparing) { ui.prog.textContent = ""; ui.prog.append(el("div", {class: "row", style: "gap:10px"}, el("span", {class: "spin"}), el("b", {text: st.text || "Préparation…"})), el("div", {class: "bar"}, el("i", {style: `width:${st.pct}%`})),
       el("p", {class: "muted small", style: "margin:0", text: "Le Studio écoute tout le morceau une fois (nettoyage des voix, équilibre, tempo). Ensuite chaque réglage s'entend en quelques secondes."})); }
-    if (st.urls && st.urls.moby) swap(st.urls);
+    if (!ui.built && st.done >= 0) { ui.built = true; ui.tl.build(); ui.tl.view(0, st.dur); }
+    swap(sources(st));
+    ui.fullInfo.textContent = st.full && st.full.ready ? "Morceau entier prêt : écoute où tu veux" : st.done >= 0 ? `Morceau entier en calcul… ${st.full ? st.full.pct : 0} % (en attendant : le passage en boucle)` : "";
     ui.status.textContent = st.done < st.gen ? (st.phase === "render" ? "Rendu… " + (st.text || "") : "Rendu…") : st.done >= 0 ? `À jour · ${(st.ms / 1000).toFixed(1).replace(".", ",")} s` : "";
-    ui.pos.textContent = clock(st.seg[0]) + " – " + clock(st.seg[1]) + " / " + clock(st.dur);
-    drawWave(st);
+    ui.pos.textContent = clock(now()) + " / " + clock(st.dur);
+    ui.tl.draw();
     const e = st.export;
     ui.saveB.disabled = !!(e && e.state === "running") || st.done < 0;
     ui.expBox.textContent = "";
@@ -2702,7 +2818,7 @@ PAGES.studio = (root) => {
     if (!alive || !S.sid) return;
     const st = await call("studio_state", S.sid);
     if (!st) { clearInterval(poll); S.sid = null; drawPick(); return; }
-    if (S.playing && last) drawWave(last);
+    if (S.playing) { ui.tl.follow(); ui.tl.draw(); if (ui.pos) ui.pos.textContent = clock(now()) + " / " + clock(S.dur || 0); }
     update(st);
   }
   const key = (e) => { if (e.code === "Space" && S.sid && !/INPUT|SELECT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); S.playing ? pause() : play(); } };
@@ -2712,7 +2828,7 @@ PAGES.studio = (root) => {
   else if (S.autoOpen && S.files.length) { S.autoOpen = false; openSession(); }
   else drawPick();
   return {
-    leave() { alive = false; clearInterval(poll); pause(); document.removeEventListener("keydown", key); if (S.up) window.removeEventListener("mouseup", S.up); },
+    leave() { alive = false; clearInterval(poll); pause(); document.removeEventListener("keydown", key); if (S.tlUp) window.removeEventListener("mouseup", S.tlUp); if (S.tlMove) window.removeEventListener("mousemove", S.tlMove); },
     drop(paths) { if (!S.sid && S.dropAdd) S.dropAdd(paths); },
   };
 };

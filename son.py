@@ -1811,9 +1811,12 @@ def _wobble(n, sr, seed, rate=0.8):
     rng = np.random.default_rng(seed)
     k = max(4, int(n / sr * rate) + 4)                             # un point toutes les 1/rate secondes
     pts = rng.uniform(-1, 1, k)
-    v = np.interp(np.linspace(0, k - 1, n), np.arange(k), pts)
-    w = max(3, int(sr / rate / 3))
+    cr = 200                                                       # calcul à 200 points par seconde, puis étiré : rapide
+    m = max(8, int(n / sr * cr))
+    v = np.interp(np.linspace(0, k - 1, m), np.arange(k), pts)
+    w = max(3, int(cr / rate / 3))
     c = np.convolve(v, np.hanning(w) / np.hanning(w).sum(), mode="same")
+    c = np.interp(np.linspace(0, m - 1, n), np.arange(m), c)
     return c / max(1e-9, float(np.abs(c).max()))
 
 

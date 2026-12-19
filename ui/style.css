@@ -475,3 +475,14 @@ details.card summary{cursor:pointer;font-weight:700}
 .studio-group .track{grid-template-columns:minmax(120px,1fr) auto}
 .studio-head{cursor:pointer;user-select:none}
 .studio-group.wide{grid-column:1/-1}
+.tl{display:flex;flex-direction:column;gap:4px;user-select:none}
+.tl-row{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:center}
+.tl-row.off{opacity:.45}
+.tl-name{min-width:0;display:flex;flex-direction:column;gap:2px}
+.tl-name b{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl-lanes{display:flex;flex-direction:column;gap:4px;max-height:460px;overflow-y:auto}
+canvas.tl-ruler{width:100%;height:26px;cursor:pointer}
+canvas.tl-lane{width:100%;height:44px;background:var(--soft);border-radius:8px;cursor:text}
+.tl-row.voice canvas.tl-lane{background:var(--accent-soft)}
+.btn.tl-b{padding:0 7px;height:22px;min-height:22px;font-size:11px;font-weight:700;background:var(--soft2)}
+.btn.tl-b.on{background:var(--accent);color:#fff}
