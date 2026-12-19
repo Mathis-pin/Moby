@@ -329,6 +329,34 @@ MSTYLES = {
 }
 
 
+def _goal_curve(ref, info):
+    if ref:
+        return {"label": "Référence", "v": _curve(ref["mid"])}
+    if info.get("learned"):
+        import cibles
+        return {"label": f"Cible ({info['learned']['name']})", "v": _curve(cibles.curve(info["learned"]))}
+    return {"label": f"Visé ({MSTYLES[info['style_used']][0]})", "v": _curve(style_curve(info["style_used"]))}
+
+
+def style_options():
+    """Styles du mastering : Auto, cibles apprises (livrées puis les tiennes), styles écrits à la main."""
+    import cibles
+    opts, sets = [["auto", "Auto (Moby reconnaît le style)"]], dict(MSTYLE_SETS)
+    for k, t in cibles.targets():
+        opts.append([k, f"{t['name']} · appris sur {t['n']} titres"])
+        sets[k] = {"eq": 80, "dyn": 60, "stereo": 55, "power": "loud" if t["lufs"]["50"] > -10.5 else "normal"}
+    return opts + [[k, v[0]] for k, v in MSTYLES.items()], sets
+
+
+def refresh_styles():
+    f = next(f for f in T.TOOLS["mastering"]["fields"] if f["key"] == "style")
+    f["options"], f["sets"] = style_options()
+    if "mixage" in T.TOOLS:
+        import cibles
+        g = next(f for f in T.TOOLS["mixage"]["fields"] if f["key"] == "sound")
+        g["options"] = [["auto", "Neutre"]] + [[k, f"{t['name']} · appris sur {t['n']} titres"] for k, t in cibles.targets()]
+
+
 def style_curve(style):
     return neutral_curve() + _pts(MSTYLES.get(style or "neutre", MSTYLES["neutre"])[1]["pts"])
 
@@ -426,9 +454,16 @@ def _expand(v, hop, n):
     return np.interp(np.arange(n), t, v).astype(np.float32)
 
 
+def _top(lv, q):
+    """Percentile q du niveau, compté seulement sur les passages où il se passe quelque chose (à moins de 45 dB du plus fort).
+    Une piste qui ne joue que 5 secondes sur 4 minutes est ainsi jugée sur ces 5 secondes, pas sur son silence."""
+    live = lv[lv > max(float(lv.max()) - 45, -100)]
+    return float(np.percentile(live if len(live) > 10 else lv, q))
+
+
 def _spread(lv):
     """Variations de niveau des passages actifs d'une bande (dB)."""
-    top = np.percentile(lv, 95)
+    top = _top(lv, 95)
     act = lv[lv > top - 25]
     return float(np.percentile(act, 95) - np.percentile(act, 40)) if len(act) > 20 else 0.0
 
@@ -450,12 +485,12 @@ def multiband(x, sr, ratios, knee=6.0):
             continue
         lv = _level(b, hop)
         lv = 10 * np.log10(np.convolve(10 ** (lv / 10), np.ones(10) / 10, mode="same") + EPS)       # 5 ms
-        act = lv[lv > np.percentile(lv, 95) - 25]
+        act = lv[lv > _top(lv, 95) - 25]
         thr = np.percentile(act, 55)
         over = lv - thr
         gr = np.where(over > knee / 2, over, np.where(over > -knee / 2, (over + knee / 2) ** 2 / (2 * knee), 0.0)) * (1 - 1 / ratio)
         usual = float(np.percentile(gr[lv > thr], 75)) if (lv > thr).any() else 0.0
-        gr = _follow(gr * min(1.0, 3.0 / max(usual, 0.01)), att, rel, hop / sr)      # au mastering, 3 dB suffisent
+        gr = _follow(gr * min(1.0, 2.0 / max(usual, 0.01)), att, rel, hop / sr)      # au mastering, 2 dB suffisent : au-delà, ça tasse
         g = 10 ** (-_expand(gr, hop, len(b)) / 20)
         y = b * g[:, None]
         e0, e1 = float((b ** 2).mean()), float((y ** 2).mean())
@@ -556,30 +591,105 @@ def limiter(x, sr, target, ceil_db, max_gr):
     return y.astype(np.float32), got, work(g_db), capped and got < target - 0.3
 
 
+def _clip_curve(u, T, knee):
+    s = np.abs(u) / T
+    out = np.where(s <= knee, s, knee + (1 - knee) * np.tanh((s - knee) / (1 - knee)))
+    return np.sign(u) * out * T
+
+
+def soft_clip(x, sr, shave_db, knee=0.75):
+    """Écrêteur doux, avant le limiteur : rabote de `shave_db` les pointes les plus hautes (coups de caisse claire, attaques).
+    Une pointe très courte rabotée s'entend beaucoup moins qu'un limiteur qui baisse tout le son pendant des millisecondes :
+    le limiteur a moins à faire et les attaques restent franches. Calcul suréchantillonné ×4, seulement autour des pointes
+    (pas de repliement, et rapide). Renvoie (son, réduction des plus hautes crêtes en dB)."""
+    if shave_db <= 0.05:
+        return x, 0.0
+    pk = np.abs(x).max(axis=1)
+    hop = max(64, sr // 100)
+    n = len(pk) // hop * hop
+    blocks = pk[:n].reshape(-1, hop).max(axis=1)
+    if not len(blocks):
+        return x, 0.0
+    top = float(np.percentile(blocks, 99.5))
+    T = top * 10 ** (-shave_db / 20)
+    hot = np.flatnonzero(pk > knee * T * 0.85)
+    if not len(hot):
+        return x, 0.0
+    y = x.copy()
+    cuts = np.flatnonzero(np.diff(hot) > 512)
+    starts, ends = np.r_[hot[0], hot[cuts + 1]], np.r_[hot[cuts], hot[-1]]
+    pad = 256
+    for a, b in zip(starts, ends):
+        a, b = max(0, a - pad), min(len(x), b + pad + 1)
+        L = b - a
+        if L < 8:
+            continue
+        S = np.fft.rfft(x[a:b].astype(np.float64), axis=0)
+        U = np.zeros((2 * L + 1, x.shape[1]), dtype=complex)
+        U[:len(S)] = S * 4
+        u = np.fft.irfft(U, 4 * L, axis=0)
+        D = np.fft.rfft(_clip_curve(u, T, knee) - u, axis=0)[:len(S)] / 4
+        y[a:b] += np.fft.irfft(D, L, axis=0).astype(np.float32)
+    return y, float(20 * np.log10(max(top, EPS) / max(float(np.abs(y).max()), EPS)))
+
+
 # ==========================================================================
 # Chaîne complète
 # ==========================================================================
 LIMIT_GR = {"soft": 2.0, "normal": 4.0, "loud": 7.0}
+CLIP_DB = {"soft": 0.0, "normal": 2.5, "loud": 4.0}
 
 
-def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=None, ceil=-1.0, power="normal", say=None, style=None):
-    """Renvoie (son, détail du travail). ref : analyse de la référence (ou None : équilibre du style, neutre par défaut)."""
+def polish(y, sr, amount, heat=None):
+    """Ce qui fait qu'un master « sonne tout de suite » : un peu de brillance recréée tout en haut (excitateur),
+    une saturation de bande très légère sur le bas et le milieu (densité, chaleur), et rien qui change le volume."""
+    l0 = loudness(y, sr)["I"]
+    lo = conv(y, low_fir(6000, sr, 1025), 512)
+    hi = y - lo
+    b = split_bands(y, sr, (3000.0, 8000.0))[1]
+    pk = float(np.percentile(np.abs(b), 99.5)) + EPS
+    h = np.tanh(b * (2.0 / pk)) * (pk / 2.0) - b * 0.7
+    h = h - conv(h, low_fir(9000, sr, 1025), 512)
+    heat = amount if heat is None else heat
+    out = (warm(lo, 2.0 * heat) if heat > 0 else lo) + hi + h * (0.6 * amount)
+    return (out * 10 ** ((l0 - loudness(out, sr)["I"]) / 20)).astype(np.float32)             # part des crêtes rabotée par l'écrêteur avant le limiteur
+
+
+def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=None, ceil=-1.0, power="normal", say=None, style=None,
+           plan=None, extra=None):
+    """Renvoie (son, détail du travail). ref : analyse de la référence (ou None : équilibre du style, neutre par défaut).
+    plan : analyse du morceau entier (info["plan"] d'un premier passage) pour masteriser un extrait exactement comme le morceau.
+    extra : réglages avancés du Studio — clip (dB de crêtes rabotées), polish (brillance et chaleur), low / high (dB de grave et
+    d'air en plus ou en moins)."""
     say = say or (lambda p, t: None)
+    extra = extra or {}
     say(5, "Écoute du morceau…")
     x = x - x.mean(axis=0)                                        # décalage continu
-    a = analyse(x, sr)
-    if a["I"] <= -69:
+    here = loudness(x, sr)["I"]
+    a = plan["src"] if plan else analyse(x, sr)
+    if here <= -69:
         raise ToolError("Ce fichier est presque silencieux.")
-    x = x * 10 ** ((-20 - a["I"]) / 20)                          # niveau de travail fixe
+    offset = here - a["I"] if plan else 0.0                      # extrait plus fort ou plus calme que le morceau entier
+    x = x * 10 ** ((-20 - a["I"] - offset) / 20)                 # niveau de travail fixe
     info = {"src": a}
 
     say(20, "Équilibre des fréquences…")
+    learned = None
+    if not ref and isinstance(style, str) and style[:2] in ("b:", "u:"):
+        import cibles
+        learned = cibles.get(style)
+        if learned is None:
+            raise ToolError("Cette cible n'existe plus. Choisis un autre style.")
+        info["learned"] = learned
     if not ref and style == "auto":
         style = detect_style(a, x, sr)
         info["style"] = style
-    info["style_used"] = None if ref else (style if style in MSTYLES else "neutre")
-    ref_mid = ref["mid"] if ref else style_curve(style)
-    cur = match_curve(a["mid"], ref_mid, eq, eq_max if ref else min(eq_max, 4.5 if style not in (None, "neutre") else 3.5))
+    info["style_used"] = None if ref or learned else (style if style in MSTYLES else "neutre")
+    if learned:
+        cur = cibles.correction(a["mid"], learned, eq, eq_max)
+    else:
+        ref_mid = ref["mid"] if ref else style_curve(style)
+        cur = match_curve(a["mid"], ref_mid, eq, eq_max if ref else min(eq_max, 4.5 if style not in (None, "neutre") else 3.5))
     low = np.interp(GRID, [20, 28], [-9, 0])                     # infra inaudible qui mange le volume
     side = None
     if not a["mono"]:
@@ -588,27 +698,80 @@ def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=Non
             d = _smooth((ref["side"] - ref["mid"]) - (a["side"] - a["mid"]), 1.0)
             d = np.where(GRID < 150, 0, d)
             side = side + 4 * np.tanh(stereo * d / 4)
-    y = apply_eq(x, sr, cur + low, side, lowmono=110 if stereo > 0 else 0)
-    info["eq"] = cur
+        elif learned:                                             # largeur des morceaux appris, au-dessus de 200 Hz
+            d = _smooth(cibles.curve(learned, "wid") - (a["side"] - a["mid"]), 1.0)
+            d = np.where(GRID < 200, 0, d)
+            side = side + 3 * np.tanh(stereo * d / 3)
+    tilt = np.zeros_like(GRID)
+    if extra.get("low"):
+        tilt = tilt + _shelf_low(90.0, float(extra["low"]))
+    if extra.get("high"):
+        tilt = tilt + _shelf(9000.0, float(extra["high"]))
+    y = apply_eq(x, sr, cur + low + tilt, None if side is None else side + tilt, lowmono=110 if stereo > 0 else 0)
+    info["eq"] = cur + tilt
 
     say(40, "Dynamique…")
-    own = band_spreads(y, sr)
-    goal = ref["spreads"] if ref else [g * MSTYLES.get(style, MSTYLES["neutre"])[1].get("spread", 1.0) for g in (5.5, 5.5, 6.0, 7.0)]
+    own = plan["spreads"] if plan else band_spreads(y, sr)
+    info["plan"] = {"src": a, "spreads": own}
+    if extra.get("plan_only"):
+        return None, info
+    if learned:
+        sp = learned["plr"]["50"] / 10.0                              # densité des morceaux appris (10 dB = référence)
+        goal = [g * sp for g in (5.5, 5.5, 6.0, 7.0)]
+    else:
+        goal = ref["spreads"] if ref else [g * MSTYLES.get(style, MSTYLES["neutre"])[1].get("spread", 1.0) for g in (5.5, 5.5, 6.0, 7.0)]
     ratios = []
     for s, g in zip(own, goal):
         r = s / g if g > 0.5 else 1.0
         ratios.append(min(1 + dyn, 1 + (max(1.0, r) - 1) * dyn + 0.12 * dyn))       # jamais plus de 2:1
     y, work = multiband(y, sr, ratios)
     info["ratios"], info["comp"] = ratios, work
+    pol = float(extra["polish"]) if "polish" in extra else (0.0 if power == "soft" else 1.0 if power == "loud" else 0.7)
+    heat = float(extra["warmth"]) if "warmth" in extra else pol
+    if pol > 0 or heat > 0:
+        say(58, "Finition : brillance et chaleur…")
+        y = polish(y, sr, pol, heat)
 
     say(65, "Volume final…")
     if target is None:
-        target = ref["I"] if ref else MSTYLES.get(style, MSTYLES["neutre"])[1]["lufs"]
-    y, got, gr, capped = limiter(y, sr, target, ceil, LIMIT_GR[power])
+        # cible apprise : le bas de la plage des morceaux (un peu moins fort que la médiane, beaucoup plus de punch)
+        target = ref["I"] if ref else learned["lufs"]["25"] if learned else MSTYLES.get(style, MSTYLES["neutre"])[1]["lufs"]
+    info["target_full"] = target
+    target = target + offset                                      # un extrait se pousse comme il le serait dans le morceau
+    say(72, "Écrêtage doux des pointes…")
+    pre, info["clip"] = soft_clip(y, sr, float(extra["clip"]) if "clip" in extra else CLIP_DB.get(power, 0.0))
+    y, got, gr, capped = limiter(pre, sr, target, ceil, LIMIT_GR[power])
+    say(82, "Test après compression des plateformes (AAC)…")
+    try:
+        tp = None if extra.get("fast") else codec_peak(y, sr)      # écoute en direct : on saute ce test (fait à l'export)
+    except Exception:                                             # pas de ffmpeg : on garde le plafond demandé
+        tp = None
+    info["codec_tp"] = tp
+    if tp is not None and tp > -0.3:                              # le streaming ferait grésiller les crêtes : on descend le plafond d'autant
+        low = ceil - (tp + 0.3) - 0.1
+        y, got, gr, capped = limiter(pre, sr, target, low, LIMIT_GR[power])
+        info["codec_fix"] = (tp, low)
+        info["codec_tp"] = tp = codec_peak(y, sr)
     info.update(target=target, gr=gr, capped=capped)
     say(88, "Contrôle du résultat…")
     info["out"] = analyse(y, sr)
     return y, info
+
+
+def codec_peak(y, sr):
+    """Crête vraie après un passage en AAC 256 kb/s (Apple Music, YouTube, Spotify en AAC) : au-dessus de 0, ça grésille chez l'auditeur,
+    même si le fichier envoyé respectait son plafond."""
+    import subprocess
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        w, m4 = os.path.join(d, "a.wav"), os.path.join(d, "a.m4a")
+        save(w, y, sr, ENC["wav24"][1])
+        subprocess.run([ffmpeg_exe(), "-v", "error", "-y", "-i", w, "-c:a", "aac", "-b:a", "256k", m4], check=True,
+                       creationflags=O.NO_WINDOW)
+        return float(db(peaks4(load(m4, sr)).max()))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 # ==========================================================================
@@ -681,9 +844,17 @@ def report_master(ctx, name, info, ref, ref_name):
     ctx.table(f"Mesures · {name}", cols, rows)
     tips = advice(a)
     st = info.get("style_used")
+    lt = info.get("learned")
+    if lt:
+        tips.insert(0, f"Cible apprise : {lt['name']} ({lt['n']} morceaux). Seul ce qui sort de la plage de ces morceaux a été corrigé ; "
+                       f"volume visé {_n(info['target'])} LUFS.")
     if not ref and st:
         tips.insert(0, (f"Style reconnu : {MSTYLES[st][0]}" if info.get("style") else f"Style : {MSTYLES[st][0]}") +
                     f" (équilibre visé et volume {_n(info['target'])} LUFS). Si ce n'est pas le bon, choisis-le dans « Style ».")
+    if info.get("codec_fix"):
+        tp, low = info["codec_fix"]
+        tips.insert(0, f"Après compression AAC (YouTube, Apple Music), les crêtes seraient montées à {_n(tp)} dBTP et auraient grésillé : "
+                       f"plafond descendu à {_n(low)} dBTP. Testé ensuite : {_n(info['codec_tp'])} dBTP.")
     if info["capped"]:
         tips.insert(0, f"Volume arrêté à {_n(b['I'])} LUFS au lieu de {_n(info['target'])} : plus fort, le limiteur aurait écrasé le morceau. "
                        "Pour forcer, choisis « Puissant » dans le limiteur.")
@@ -768,7 +939,7 @@ def t_mastering(ctx, f, o):
     if ref:
         items.append(("Référence", load(o["ref"], sr)[:sr * 360], ref["I"]))
     curves = [{"label": "Avant", "v": _curve(info["src"]["mid"])}, {"label": "Après", "v": _curve(info["out"]["mid"])},
-              {"label": "Référence" if ref else f"Visé ({MSTYLES[info['style_used']][0]})", "v": _curve(ref["mid"] if ref else style_curve(info["style_used"]))}]
+              _goal_curve(ref, info)]
     ctx.job.report["listen"] = {"name": os.path.basename(out), "tracks": listen_files(items, sr), "sync": 2,
                                 "freqs": [round(float(q), 1) for q in GRID[::2]], "curves": curves}
     b = info["out"]
@@ -849,6 +1020,10 @@ def _shelf(fc, gain):
     return gain / (1 + (fc / GRID) ** 2)
 
 
+def _shelf_low(fc, gain):
+    return gain / (1 + (GRID / fc) ** 2)
+
+
 ROLE_EQ = {"lead": lambda: _hp(85) + _bell(300, -1.5, 1.2) + _bell(3500, 1.5, 1.5) + _shelf(11000, 1.5),
            "back": lambda: _hp(150) + _bell(350, -2, 1.2) + _shelf(10000, 1.5),
            "drums": lambda: _hp(28) + _bell(380, -1.5, 1.2) + _shelf(9000, 1.0),
@@ -879,7 +1054,7 @@ def compress(x, sr, ratio, att=0.008, rel=0.12, knee=6.0):
     hop = max(16, sr // 2000)
     lv = _level(x, hop)
     lv = 10 * np.log10(np.convolve(10 ** (lv / 10), np.ones(12) / 12, mode="same") + EPS)
-    act = lv[lv > np.percentile(lv, 97) - 30]
+    act = lv[lv > _top(lv, 97) - 30]
     thr = np.percentile(act, 50)
     over = lv - thr
     gr = np.where(over > knee / 2, over, np.where(over > -knee / 2, (over + knee / 2) ** 2 / (2 * knee), 0.0)) * (1 - 1 / ratio)
@@ -895,7 +1070,7 @@ def deess(x, sr, amount):
     bands = split_bands(x, sr, (5500.0, 11000.0))
     hop = max(16, sr // 2000)
     hi, full = _level(bands[1], hop), _level(x, hop)
-    ok = full > np.percentile(full, 95) - 25
+    ok = full > _top(full, 95) - 25
     d = hi - full
     thr = np.percentile(d[ok], 80) if ok.any() else 0
     gr = np.where(ok, np.clip((d - thr) * amount, 0, 8 * amount), 0)
@@ -904,22 +1079,83 @@ def deess(x, sr, amount):
     return bands[0] + bands[1] * g + bands[2], float(np.percentile(gr, 98))
 
 
-def room(sr, seconds, seed=3):
-    """Réverbération douce : bruit stéréo décroissant, aigus plus courts, 18 ms de retard."""
-    n = int(sr * min(4.0, seconds * 1.3))
+def room(sr, seconds, seed=3, predelay=0.02, size=1.0):
+    """Réverbération naturelle, construite comme dans une vraie pièce : pré-délai (la voix reste devant), premières réflexions
+    espacées au hasard et adoucies (elles disent la taille du lieu), puis une queue diffuse qui se densifie et dont les aigus
+    meurent plus vite que les médiums (l'air absorbe les aigus). Pas de boucles de retard : pas de son métallique.
+    Gauche et droite sont différentes (largeur), le grave est retiré (pas de boue)."""
     rng = np.random.default_rng(seed)
+    n = int(sr * (predelay + min(4.0, seconds * 1.4)))
     t = np.arange(n) / sr
     out = []
     for c in range(2):
+        h = np.zeros(n)
+        # premières réflexions : 14 échos entre 3 et 45 ms (× taille) après le pré-délai, de plus en plus faibles
+        dl = np.sort(rng.uniform(0.003, 0.045 * size, 14))
+        for k, d in enumerate(dl):
+            p = int(sr * (predelay + d))
+            if p < n:
+                h[p] += (0.75 ** (k * 0.5)) * rng.choice((-1.0, 1.0)) * 0.6
+        h = conv(h, low_fir(7000, sr, 129), 64)
+        # queue : bruit en trois zones, chacune avec sa durée (grave 0,8×, médium 1×, aigu 0,5×)
         w = rng.standard_normal(n)
-        lo = conv(w, low_fir(2500, sr, 257), 128) * 10 ** (-3 * t / seconds)
-        hi = (w - conv(w, low_fir(2500, sr, 257), 128)) * 10 ** (-3 * t / (seconds * 0.45)) * 0.6
-        h = np.concatenate([np.zeros(int(sr * 0.018) + c * 37), lo + hi])
-        out.append(conv(h, min_phase(GRID, _hp(250, 12) + _shelf(9000, -6), sr, 1024)))
+        lp1, lp2 = conv(w, low_fir(500, sr, 513), 256), conv(w, low_fir(4000, sr, 257), 128)
+        bands = ((lp1, 0.8), (lp2 - lp1, 1.0), (w - lp2, 0.5))
+        start = predelay + 0.008
+        env = np.clip((t - start) / (0.035 * size), 0, 1) ** 2                 # la densité monte en quelques dizaines de ms
+        tail = sum(b * 10 ** (-3 * np.maximum(t - start, 0) / (seconds * k)) for b, k in bands) * env
+        h = h + tail * 0.12
+        out.append(conv(h, min_phase(GRID, _hp(220, 12) + _shelf(10000, -5), sr, 1024)))
     m = min(map(len, out))
     h = np.stack([o[:m] for o in out], axis=1)
-    h[:int(sr * 0.004) + int(sr * 0.018)] *= np.linspace(0, 1, int(sr * 0.004) + int(sr * 0.018))[:, None]
-    return h / math.sqrt((h ** 2).sum() / 2)
+    return (h / math.sqrt((h ** 2).sum() / 2)).astype(np.float32)
+
+
+def tempo(x, sr):
+    """Tempo (BPM) d'après les attaques de la batterie ou du morceau, entre 70 et 170 ; None si rien de net."""
+    hop = sr // 100
+    m = (x[:, 0] + x[:, 1]) / 2 if x.ndim == 2 else x
+    m = m[: sr * 90]
+    m = m - conv(m, low_fir(150, sr, 1025), 512) * 0.5
+    lv = _level(m, hop)
+    on = np.maximum(np.diff(lv), 0)
+    on = on - on.mean()
+    if len(on) < 400:
+        return None
+    ac = np.correlate(on, on, mode="full")[len(on) - 1:]
+    lags = np.arange(len(ac))
+    ok = (lags >= 6000 / 170) & (lags <= 6000 / 70)
+    if not ok.any():
+        return None
+    k = lags[ok][np.argmax(ac[ok])]
+    if ac[k] < 0.15 * ac[0]:
+        return None
+    return 6000.0 / k
+
+
+def ducked_delay(lead, sr, bpm, level=0.18):
+    """Écho calé sur le tempo (une noire, en ping-pong), filtré, qui ne s'entend que dans les silences de la voix :
+    la voix reste nette pendant qu'elle rappe, et les fins de phrases résonnent. Le réglage des pros en rap."""
+    d = 60.0 / bpm if bpm else 0.25
+    while d > 0.6:
+        d /= 2
+    k = int(sr * d)
+    m = (lead[:, 0] + lead[:, 1]) / 2
+    m = conv(m, low_fir(4500, sr, 513), 256)
+    m = m - conv(m, low_fir(500, sr, 1025), 512)
+    out = np.zeros((len(m), 2), dtype=np.float32)
+    src = m
+    for r in range(4):                                             # 4 rebonds, gauche puis droite, de plus en plus faibles
+        g = 0.42 ** r
+        sh = k * (r + 1)
+        if sh >= len(m):
+            break
+        out[sh:, r % 2] += src[:len(m) - sh] * g
+    hop = max(16, sr // 1000)
+    act = _level(lead, hop)
+    act = np.clip((act - (_top(act, 95) - 25)) / 12, 0, 1)
+    duck = _follow(act, 0.005, 0.25, hop / sr)
+    return out * (level * (1 - 0.85 * _expand(duck, hop, len(m))))[:, None]
 
 
 def _fit(x, n):
@@ -1071,6 +1307,8 @@ def voice_eq(x, sr, style="auto", amount=0.85, limit=6.0, f0=None):
     raw = np.where((GRID > 5000) & (GRID < 10000), np.maximum(raw, -1.5), raw)   # les « s » : c'est le dé-esseur qui s'en occupe
     d = _smooth(limit * np.tanh(amount * raw / limit), 0.33)
     d = np.where(GRID < hp * 1.4, 0, d)
+    # le bas de la voix ne se remonte presque jamais : c'est ce qui la rend « carton » une fois dans la prod
+    d = np.where(GRID < 150, np.minimum(d, 2.0), np.where(GRID < 600, np.minimum(d, 1.4), d))
     d += resonances(m, 2)
     cut = _hp(hp, 18)
     finds = []
@@ -1103,7 +1341,7 @@ def _hp_txt(hp):
     return f"{hp:.0f} Hz"
 
 
-def voice_chain(x, sr, style="auto", denoise_amt=0.5, eq_amt=0.85, ess=0.5, comp=1.0, reverb=0.0, lufs=-16.0, say=None, max_gr=5.0):
+def voice_chain(x, sr, style="auto", denoise_amt=0.5, eq_amt=0.85, ess=0.5, comp=1.0, reverb=0.0, lufs=-16.0, say=None, max_gr=5.0, airv=0.0):
     """Traitement complet d'une voix seule. comp : 0 = aucune compression, 1 = celle du style, 1,5 = plus dense."""
     say = say or (lambda p, t: None)
     st = VOICE_STYLES.get(style, VOICE_STYLES["auto"])[1]
@@ -1127,6 +1365,9 @@ def voice_chain(x, sr, style="auto", denoise_amt=0.5, eq_amt=0.85, ess=0.5, comp
     cur, f2, hp, m0 = voice_eq(y, sr, style, eq_amt, f0=f0)
     finds += f2
     y = apply_eq(y, sr, cur, cur)
+    if airv > 0:
+        y = air(y, sr, airv)
+        finds.append("Air ajouté au-dessus de 7 kHz (brillance recréée)")
     say(60, "Sifflantes…")
     y, ds = deess(y, sr, ess)
     if ds > 0.5:
@@ -1140,7 +1381,7 @@ def voice_chain(x, sr, style="auto", denoise_amt=0.5, eq_amt=0.85, ess=0.5, comp
             steps.append(f"compression {_n(gr1 + gr2)} dB")
     if reverb > 0:
         say(80, "Réverbération…")
-        h = room(sr, 1.2)
+        h = room(sr, 1.2, predelay=0.05, size=0.8)
         y = _fit(y, len(y)) + np.stack([conv(y[:, c], h[:, c])[:len(y)] for c in range(2)], axis=1) * 0.3 * reverb
     say(88, "Volume final…")
     if lufs is None:                                   # pas de finition : marge de 6 dB pour la suite
@@ -1150,104 +1391,617 @@ def voice_chain(x, sr, style="auto", denoise_amt=0.5, eq_amt=0.85, ess=0.5, comp
     return y, {"finds": finds, "f0": f0, "hp": hp, "src": m0, "target": voice_curve(style), "lufs": got, "steps": steps}
 
 
-def mix(tracks, sr, voice=0.0, carve=0.5, glue=0.5, reverb=0.25, ess=0.5, say=None, vstyle="auto", eqv=0.85, dn=0.5):
-    """tracks : [{name, x, role, gain, pan}] → (mix, détail par piste). voice : voix en avant (+) ou en retrait (−), en dB."""
-    say = say or (lambda p, t: None)
-    n = max(len(t["x"]) for t in tracks)
-    groups = {r: [t for t in tracks if t["role"] == r] for r, _ in ROLES}
-    detail = []
-    buses = {}
-    sends = np.zeros((n, 2), dtype=np.float32)
-    for k, t in enumerate(tracks):
-        say(80 * k / len(tracks), f"Piste {k + 1} sur {len(tracks)} : {t['name']}")
-        x, role = t["x"], t["role"]
-        a = loudness(x, sr)["I"]
-        if a <= -65:
-            detail.append([t["name"], dict(ROLES)[role], "silencieuse", "—", "ignorée"])
+# --- pièces du mixeur -------------------------------------------------------
+_KINDS = [("center", r"kick|kik|bd\b|snare|snr|sd\b|clap|808|rim"), ("high", r"hat|hh|shak|cymb|crash|ride|tamb|open|ohh|chh|splash"),
+          ("perc", r"bongo|conga|tom|timbal|perc|cowbell|wood|tabla|djemb|cajon")]
+
+
+def _centroid(x, sr):
+    m, _ = spectrum(x[: sr * 60], sr)
+    p = 10 ** (m / 10)
+    return float(np.exp((p * np.log(GRID)).sum() / max(EPS, p.sum())))
+
+
+def drum_kind(name, x, sr):
+    """Grosse caisse / caisse claire (au centre), cymbales (sur les côtés), percussions (un peu écartées)."""
+    s = os.path.splitext(os.path.basename(name))[0].lower()
+    for k, rx in _KINDS:
+        if re.search(rx, s):
+            return k
+    c = _centroid(x, sr)
+    return "high" if c > 4500 else "center" if c < 900 else "perc"
+
+
+def _stereo_already(x):
+    m, s = (x[:, 0] + x[:, 1]) / 2, (x[:, 0] - x[:, 1]) / 2
+    return float((s ** 2).sum()) > 0.12 * float((m ** 2).sum())
+
+
+def auto_pans(tracks, sr):
+    """Placement gauche-droite automatique (seulement pour les pistes sans réglage manuel et pas déjà stéréo).
+    Au centre : grosse caisse, caisse claire, basse, voix principale. Écartés : cymbales, percussions, instruments, effets,
+    en alternant gauche et droite pour garder l'équilibre."""
+    side = {"high": 1, "perc": 1, "inst": 1, "fx": 1}
+    out = {}
+    insts = sorted([t for t in tracks if t["role"] == "inst"], key=lambda t: -loudness(t["x"], sr)["I"])
+    for k, t in enumerate(insts):
+        if t["pan"] is None and not _stereo_already(t["x"]):
+            if k == 0:
+                out[id(t)] = 0.0                                     # l'instrument principal reste au centre
+            else:
+                side["inst"] *= -1
+                out[id(t)] = side["inst"] * (0.3, 0.5, 0.6)[min(2, (k - 1) // 2)]
+    for t in tracks:
+        if t["pan"] is not None or id(t) in out or _stereo_already(t["x"]):
             continue
-        x = x * 10 ** ((-20 - a) / 20)
-        done = []
-        if role in ("lead", "back"):                 # les voix : même détecteur que pour une voix seule
-            x2, nb, na = denoise(x, sr, dn)
+        if t["role"] == "drums":
+            k = t.get("kind", "center")
+            if k in ("high", "perc"):
+                side[k] *= -1
+                out[id(t)] = side[k] * (0.35 if k == "high" else 0.25)
+        elif t["role"] == "fx":
+            side["fx"] *= -1
+            out[id(t)] = side["fx"] * 0.5
+    return out
+
+
+def transients(x, sr, amount):
+    """Fait ressortir les attaques sans toucher au reste : le punch. Deux zones réglées à part : le corps de la grosse caisse
+    sous 150 Hz (attaque plus lente) et le claquant au-dessus (attaque de quelques millisecondes)."""
+    if amount <= 0:
+        return x
+    lo = conv(x, low_fir(150, sr, 2049), 1024)
+    return _shape(lo, sr, amount, 0.003, 0.09, 0.06, 0.4) + _shape(x - lo, sr, amount, 0.0005, 0.03, 0.03, 0.25)
+
+
+def _shape(x, sr, amount, fa, fr, sa, srel):
+    hop = max(16, sr // 1000)
+    lv = _level(x, hop)
+    lv = np.maximum(lv, float(lv.max()) - 60)
+    fast = _follow(lv, fa, fr, hop / sr)
+    slow = _follow(lv, sa, srel, hop / sr)
+    boost = np.clip(fast - slow - 2, 0, 12) * 0.5 * amount
+    boost = np.minimum(boost, 4.0 * amount)
+    k = np.hanning(7)
+    boost = np.convolve(boost, k / k.sum(), mode="same")
+    return x * 10 ** (_expand(boost, hop, len(x)) / 20)[:, None]
+
+
+def warm(x, drive_db):
+    """Saturation douce (harmoniques paires et impaires légères), volume rendu identique."""
+    g = 10 ** (drive_db / 20)
+    y = np.tanh(x * g + 0.05 * (x * g) ** 2) / g
+    y = y - y.mean(axis=0)
+    return y * math.sqrt(float((x ** 2).mean()) / max(EPS, float((y ** 2).mean())))
+
+
+def drum_bus(b, sr, punch):
+    """Bus batterie : attaques mises en avant, puis compression parallèle saturée (« New York ») mêlée dessous.
+    Le volume d'ensemble ne change pas : seul le caractère change."""
+    if punch <= 0:
+        return b
+    l0 = loudness(b, sr)["I"]
+    y = transients(b, sr, punch)
+    par, _ = compress(y, sr, 6.0, att=0.002, rel=0.08)
+    par = warm(par - conv(par, low_fir(120, sr, 2049), 1024), 6)      # sous 120 Hz rien n'est ajouté : la grosse caisse reste sèche
+    y = y + par * (0.45 * punch)
+    return y * 10 ** ((l0 - loudness(y, sr)["I"]) / 20)
+
+
+def air(x, sr, amount):
+    """De l'air sur une voix : excitateur (harmoniques recréées au-dessus de 7 kHz à partir de 2,5-7 kHz) et étagère douce à 11 kHz.
+    Contrairement à l'égalisation, l'excitateur crée de la brillance même quand la prise en manque."""
+    if amount <= 0:
+        return x
+    b = split_bands(x, sr, (2500.0, 7000.0))[1]
+    pk = float(np.percentile(np.abs(b), 99.5)) + EPS
+    h = np.tanh(b * (2.5 / pk)) * (pk / 2.5) - b * 0.6              # surtout des harmoniques
+    h = h - conv(h, low_fir(7000, sr, 1025), 512)                    # on ne garde que l'air
+    y = x + h * (1.5 * amount)
+    # compression parallèle des aigus : l'air reste constant, même sur les fins de mots
+    top = x - conv(x, low_fir(5000, sr, 1025), 512)
+    hp, _ = compress(top, sr, 6.0, att=0.001, rel=0.05)
+    y = y + hp * (0.6 * amount)
+    sh = _shelf(9000, 3.5 * amount)
+    return apply_eq(y, sr, sh, sh)
+
+
+def slap(x, sr, ms=(95, 130)):
+    """Petit écho stéréo pour la voix (gauche et droite décalés), filtré pour rester derrière."""
+    m = (x[:, 0] + x[:, 1]) / 2
+    m = conv(m, low_fir(5000, sr, 513), 256)
+    m = m - conv(m, low_fir(400, sr, 1025), 512)
+    out = np.zeros((len(x), 2), dtype=np.float32)
+    for c, d in enumerate(ms):
+        k = int(sr * d / 1000)
+        out[k:, c] = m[:len(x) - k]
+    return out
+
+
+def bus_tone(out, sr, sound, amount=0.7):
+    """Sur le mix complet, comme un ingénieur qui écoute ses morceaux de référence : compare l'équilibre au son visé
+    (une cible apprise, ou l'équilibre neutre) et corrige ce qui sort de la plage habituelle — grave qui manque, bas-médiums
+    en trop (son « carton »), médiums durs, air qui manque. Jamais plus de 5 dB, rien n'est monté là où il n'y a pas de son."""
+    a = analyse(out, sr)
+    t = None
+    if isinstance(sound, str) and sound[:2] in ("b:", "u:"):
+        import cibles
+        t = cibles.get(sound)
+    if t is not None:
+        import cibles
+        cur = cibles.correction(a["mid"], t, amount, 5.0)
+    else:
+        cur = match_curve(a["mid"], neutral_curve(), amount * 0.7, 3.5)
+    keep = _smooth(np.where(GRID < 30, np.minimum(cur, 0), cur), 0.33)
+    if np.abs(keep).max() < 0.3:
+        return out, keep
+    return apply_eq(out, sr, keep, keep), keep
+
+
+# --- mixeur en deux temps : préparation (lente, une fois) puis rendu (rapide, à chaque réglage) ----------
+MIX_DEFAULTS = {
+    # voix
+    "voice_db": 0.0, "presence": 0.5, "air": 0.6, "ess": 0.5, "vcomp": 0.5, "vreverb": 0.2, "vdelay": 0.25,
+    "back_db": 0.0, "back_air": 0.4, "back_presence": 0.2, "back_reverb": 0.35, "back_width": 0.7, "back_comp": 0.5,
+    "integ": 0.4,
+    # prod
+    "beat_db": 0.0, "punch": 0.7, "carve": 0.5, "width": 0.5, "depth": 0.2, "low_db": 0.0,
+    # ensemble
+    "glue": 0.5, "warmth": 0.5, "tone": 0.7, "sound": "auto",
+    # préparation (changer ces trois-là refait le nettoyage des voix)
+    "denoise": 0.5, "eqv": 0.85, "vstyle": "auto",
+}
+PREP_KEYS = ("denoise", "eqv", "vstyle")
+
+
+def mix_prepare(tracks, sr, P=None, say=None, old=None):
+    """Le travail lent, fait une fois : niveau de travail, nettoyage et correction des voix, résonances des instruments,
+    nature des pistes de batterie, placement automatique, tempo, et l'équilibre d'ensemble à viser.
+    `old` : une préparation précédente, dont on reprend les pistes qui n'ont pas besoin d'être refaites."""
+    P = {**MIX_DEFAULTS, **(P or {})}
+    say = say or (lambda p, t: None)
+    key = tuple(P[k] for k in PREP_KEYS)
+    n = max(len(t["x"]) for t in tracks)
+    reuse = {t["name"]: t for t in (old or {}).get("tracks", [])}
+    out = []
+    for k, t in enumerate(tracks):
+        role = t["role"]
+        o = reuse.get(t["name"])
+        if o and o["role"] == role and (role not in ("lead", "back") or o.get("key") == key):
+            out.append({**o, "gain": t["gain"], "pan": t["pan"]})
+            continue
+        say(70 * k / len(tracks), f"Préparation, piste {k + 1} sur {len(tracks)} : {t['name']}")
+        x = t["x"]
+        a = loudness(x, sr)["I"]
+        q = {"name": t["name"], "role": role, "gain": t["gain"], "pan": t["pan"], "a": a, "key": key, "notes": []}
+        if a <= -65:
+            q["silent"] = True
+            out.append(q)
+            continue
+        x = (x * 10 ** ((-20 - a) / 20)).astype(np.float32)
+        if role in ("lead", "back"):
+            x2, nb, na = denoise(x, sr, P["denoise"])
             if nb is not None and na is not None and nb > -62 and na < nb - 1:
                 x = x2
-                done.append("souffle réduit")
-            cur, _, _, _ = voice_eq(x, sr, vstyle, eqv * (1 if role == "lead" else 0.7))
+                q["notes"].append("souffle réduit")
+            cur, _, _, _ = voice_eq(x, sr, P["vstyle"], P["eqv"] * (1 if role == "lead" else 0.7))
             if role == "back":
                 cur = cur + _hp(150, 18) * 0.5
-            res = np.zeros_like(GRID)
             x = apply_eq(x, sr, cur, cur)
-            done.append("fréquences corrigées")
+            q["notes"].append("fréquences corrigées")
         else:
-            m, s = spectrum(x, sr)
+            m, _ = spectrum(x, sr)
             res = resonances(m) if role != "beat" else np.zeros_like(GRID)
             x = apply_eq(x, sr, ROLE_EQ[role]() + res, ROLE_EQ[role]() + res)
-        nres = int((np.diff(np.sign(np.diff(np.where(res < -0.5, res, 0)))) > 0).sum())
-        if nres:
-            done.append(f"{nres} résonance{'s' if nres > 1 else ''} adoucie{'s' if nres > 1 else ''}")
+            nres = int((np.diff(np.sign(np.diff(np.where(res < -0.5, res, 0)))) > 0).sum())
+            if nres:
+                q["notes"].append(f"{nres} résonance{'s' if nres > 1 else ''} adoucie{'s' if nres > 1 else ''}")
+        if role == "drums":
+            q["kind"] = drum_kind(t["name"], x, sr)
+        q["x"] = _fit(x.astype(np.float32), n)
+        q["stereo"] = _stereo_already(x)
+        out.append(q)
+    live = [q for q in out if not q.get("silent")]
+    if not live:
+        raise ToolError("Toutes les pistes sont silencieuses.")
+    prep = {"sr": sr, "n": n, "tracks": out, "key": key}
+    tmp = [{"role": q["role"], "pan": q["pan"], "x": q["x"], "kind": q.get("kind"), "name": q["name"]} for q in live]
+    pans = auto_pans(tmp, sr)
+    for q, t in zip(live, tmp):
+        q["auto_pan"] = pans.get(id(t), 0.0)
+        if "lu" not in q:
+            q["lu"] = loudness(q["x"], sr)["I"]
+    say(80, "Tempo…")
+    beat = [q["x"] for q in live if q["role"] in ("drums", "beat", "bass")]
+    prep["bpm"] = tempo(sum(beat), sr) if beat else None
+    say(85, "Équilibre d'ensemble…")
+    rough = sum(q["x"] * 10 ** ((ROLE_LU[q["role"]]) / 20) for q in live)
+    prep["rough_mid"] = analyse(rough, sr)["mid"]
+    return prep
+
+
+def _presence(g):
+    return _bell(3200.0, g, 1.1) if abs(g) > 0.05 else np.zeros_like(GRID)
+
+
+def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
+    """Le rendu, à chaque réglage : de l'échantillon a à b (tout le morceau par défaut), avec quelques secondes avant
+    pour que compresseurs et réverbérations soient déjà lancés. Renvoie (mix, détail par piste)."""
+    P = {**MIX_DEFAULTS, **(P or {})}
+    say = say or (lambda p, t: None)
+    sr, N = prep["sr"], prep["n"]
+    b = N if b is None else min(N, b)
+    a0 = max(0, a - int(pre * sr))
+    n = b - a0
+    live = [q for q in prep["tracks"] if not q.get("silent")]
+    groups = {r: [q for q in live if q["role"] == r] for r, _ in ROLES}
+    detail, buses = [], {}
+    sends = np.zeros((n, 2), dtype=np.float32)
+    short = np.zeros((n, 2), dtype=np.float32)
+    nback = 0
+    TR = P.get("tracks") if isinstance(P.get("tracks"), dict) else {}
+    solo = {nm for nm, v in TR.items() if isinstance(v, dict) and v.get("solo")}
+    for k, q in enumerate(prep["tracks"]):
+        role = q["role"]
+        tq = TR.get(q["name"]) if isinstance(TR.get(q["name"]), dict) else {}
+        if tq.get("mute") or (solo and q["name"] not in solo):
+            continue
+        if q.get("silent"):
+            detail.append([q["name"], dict(ROLES)[role], "silencieuse", "—", "ignorée"])
+            continue
+        say(70 * k / max(1, len(prep["tracks"])), f"Piste {k + 1} sur {len(prep['tracks'])} : {q['name']}")
+        x = q["x"][a0:b]
+        lu_in = loudness(x, sr)["I"]
+        done = list(q["notes"])
         ds = 0.0
         if role in ("lead", "back"):
-            x, ds = deess(x, sr, ess)
-        x, gr = compress(x, sr, 1 + (ROLE_RATIO[role] - 1) * (0.5 + glue))
+            av = P["air"] if role == "lead" else P["back_air"]
+            if av > 0:
+                x = air(x, sr, av)
+                done.append("air ajouté")
+            pg = (P["presence"] if role == "lead" else P["back_presence"]) * 5.0
+            if pg > 0.05:
+                pc = _presence(pg)
+                x = apply_eq(x, sr, pc, pc)
+                done.append(f"présence +{_n(pg)} dB")
+            x, ds = deess(x, sr, P["ess"])
+        if role == "lead":
+            # deux compresseurs qui travaillent peu chacun (un rapide puis un lent), et une copie très compressée dessous
+            c = P["vcomp"]
+            x, g1 = compress(x, sr, 1 + 1.0 * (0.5 + c), att=0.003, rel=0.06)
+            x, g2 = compress(x, sr, 1 + 0.5 * (0.5 + c), att=0.03, rel=0.3)
+            gr = g1 + g2
+            if c > 0:
+                par, _ = compress(x, sr, 8.0, att=0.002, rel=0.08)
+                x = x + par * 0.25 * c
+        else:
+            att = {"drums": 0.03, "bass": 0.02, "inst": 0.02}.get(role, 0.008)
+            ratio = 1 + (ROLE_RATIO[role] - 1) * (0.5 + (P["back_comp"] if role == "back" else P["glue"]))
+            x, gr = compress(x, sr, ratio, att=att)
         if gr > 0.3:
             done.append(f"compression {_n(gr)} dB")
         if ds > 0.5:
             done.append(f"« s » adoucis ({_n(ds)} dB)")
-        # volume : rôle, nombre de pistes du même rôle, équilibre voix / musique, réglage manuel
         goal = -20 + ROLE_LU[role] - (5 * math.log10(len(groups[role])) if role in ("inst", "back", "drums", "fx") else 0)
-        goal += voice if role == "lead" else voice * 0.5 if role == "back" else 0
-        g = goal - loudness(x, sr)["I"] + t["gain"]
+        goal += {"lead": P["voice_db"], "back": P["voice_db"] * 0.5 + P["back_db"]}.get(role, P["beat_db"])
+        if role == "bass":
+            goal += P["low_db"]
+        # le volume se décide comme sur la piste entière : niveau de la piste nettoyée + ce que les traitements ont ajouté
+        # ou retiré sur ce passage (sinon un extrait fort serait baissé et un extrait calme remonté)
+        ref = q["lu"] + (loudness(x, sr)["I"] - lu_in if lu_in > -60 else 0.0)
+        tg = float(tq.get("gain", q["gain"]) or 0.0)
+        g = goal - ref + tg
+        if g > 15 + max(0.0, tg):
+            g = 15 + max(0.0, tg)
+            done.append("volume limité (piste trop faible après traitement, à vérifier)")
         x = x * 10 ** (g / 20)
-        pan = t["pan"]
+        pan = tq.get("pan", q["pan"])
         if pan is None:
-            pan = 0.0
-            if role == "back" and len(groups["back"]) > 1:      # doubles et chœurs répartis à gauche et à droite
-                i = [id(q) for q in groups["back"]].index(id(t))
-                pan = (0.7 if i % 2 else -0.7) * (1 - 0.25 * (i // 2))
+            pan = q.get("auto_pan", 0.0) * (P["width"] / 0.5)
+            if role == "back" and len(groups["back"]) > 1:
+                i = nback
+                pan = (1 if i % 2 else -1) * P["back_width"] * (1 - 0.25 * (i // 2))
+            pan = max(-1.0, min(1.0, pan))
+        if role == "back":
+            nback += 1
         if abs(pan) > 0.01:
             th = (pan + 1) * math.pi / 4
             x = x * np.array([math.cos(th), math.sin(th)], dtype=np.float32) * math.sqrt(2)
             done.append(f"{'gauche' if pan < 0 else 'droite'} {abs(pan) * 100:.0f} %")
-        x = _fit(x.astype(np.float32), n)
-        if reverb > 0 and role in ("lead", "back"):
-            sends += x * (1.0 if role == "lead" else 1.4)
+        x = x.astype(np.float32)
+        if role in ("lead", "back", "fx"):
+            sends += x * {"lead": 1.0, "back": P["back_reverb"] / 0.35 * 0.8, "fx": 0.8}[role]
+        if role == "lead" and P["integ"] > 0:                   # un peu de la même pièce que la prod : la voix est « dedans »
+            short += x * 0.25 * P["integ"]
+        if role == "inst" or (role == "drums" and (q.get("kind") != "center" or re.search(r"snare|snr|clap", q["name"].lower()))):
+            short += x * (0.45 if role == "inst" else 0.3)
         buses[role] = buses.get(role, 0) + x
-        detail.append([t["name"], dict(ROLES)[role], f"{_n(a)} LUFS", f"{'+' if g - 0 + (-20 - a) >= 0 else '−'}{_n(abs(g + (-20 - a)))} dB",
+        detail.append([q["name"], dict(ROLES)[role], f"{_n(q['a'])} LUFS", f"{'+' if g + (-20 - q['a']) >= 0 else '−'}{_n(abs(g + (-20 - q['a'])))} dB",
                        ", ".join(done) or "volume seul"])
-    if not buses:
-        raise ToolError("Toutes les pistes sont silencieuses.")
+    if "drums" in buses and P["punch"] > 0:
+        say(81, "Punch de la batterie…")
+        buses["drums"] = drum_bus(buses["drums"], sr, P["punch"])
+    if "beat" in buses and P["punch"] > 0:
+        say(81, "Punch de l'instru…")
+        buses["beat"] = transients(buses["beat"], sr, P["punch"] * 0.8)
+    if "lead" in buses:
+        regs = P.get("regions") if isinstance(P.get("regions"), list) else []
+        if regs:
+            say(80, "Doubles et effets…")
+            buses["lead"], extra, xsend = voice_regions(buses["lead"], sr, regs, a0, prep.get("bpm"))
+            if extra is not None:
+                buses["back"] = buses.get("back", 0) + extra
+                sends += xsend
+        if P["integ"] > 0:
+            beat = [buses[r] for r in ("beat", "drums", "bass", "inst") if r in buses]
+            if beat:
+                buses["lead"] = integrate(buses["lead"], sum(beat), sr, P["integ"])
     hop = max(16, sr // 2000)
-    # place pour la voix : les instruments baissent un peu entre 1 et 5 kHz, seulement quand elle est là
-    if "lead" in buses and carve > 0:
-        say(82, "De la place pour la voix…")
+    carve = P["carve"]
+    lead_act = None
+    if "lead" in buses:
         lv = _level(buses["lead"], hop)
-        act = np.clip((lv - (np.percentile(lv, 95) - 22)) / 10, 0, 1)
-        duck = _expand(_follow(act * 5.0 * carve, 0.015, 0.25, hop / sr), hop, n)
+        lead_act = np.clip((lv - (_top(lv, 95) - 22)) / 10, 0, 1)
+    if lead_act is not None and carve > 0:
+        say(82, "De la place pour la voix…")
+        duck = _expand(_follow(lead_act * 5.0 * carve, 0.015, 0.25, hop / sr), hop, n)
         g = 10 ** (-duck / 20)[:, None]
         for r in ("inst", "beat", "fx", "drums"):
             if r in buses:
-                b = split_bands(buses[r], sr, (1000.0, 5000.0))
-                buses[r] = b[0] + b[1] * (g if r != "drums" else np.sqrt(g)) + b[2]
-    # la basse laisse passer la grosse caisse
+                bb = split_bands(buses[r], sr, (1000.0, 5000.0))
+                buses[r] = bb[0] + bb[1] * (g if r != "drums" else np.sqrt(g)) + bb[2]
     if "bass" in buses and "drums" in buses and carve > 0:
         low = conv(buses["drums"], low_fir(120, sr), 1024)
         lv = _level(low, hop)
-        act = np.clip((lv - (np.percentile(lv, 97) - 12)) / 8, 0, 1)
+        act = np.clip((lv - (_top(lv, 97) - 12)) / 8, 0, 1)
         duck = _expand(_follow(act * 4.0 * carve, 0.003, 0.09, hop / sr), hop, n)
-        b = split_bands(buses["bass"], sr, (150.0,))
-        buses["bass"] = b[0] * 10 ** (-duck / 20)[:, None] + b[1]
+        bb = split_bands(buses["bass"], sr, (150.0,))
+        buses["bass"] = bb[0] * 10 ** (-duck / 20)[:, None] + bb[1]
     out = sum(buses.values())
-    if reverb > 0 and np.abs(sends).max() > 0:
+    if P["vreverb"] > 0 and np.abs(sends).max() > 0:
         say(88, "Réverbération…")
-        h = room(sr, 1.6)
-        wet = np.stack([conv(sends[:, c], h[:, c]) for c in range(2)], axis=1)
-        out = out + wet * 0.35 * reverb
+        # plaque courte, pré-délai 80 ms, filtrée (rien sous 400 Hz ni au-dessus de 6 kHz), et qui s'efface quand la voix
+        # est là : elle remplit les silences et reste derrière, au lieu de passer par-dessus
+        h = vocal_plate(sr)
+        wet = _fit(np.stack([conv(sends[:, c], h[:, c]) for c in range(2)], axis=1), n)
+        if lead_act is not None:
+            d = _expand(_follow(lead_act * 8.0, 0.01, 0.35, hop / sr), hop, n)
+            wet = wet * (10 ** (-d / 20))[:, None]
+        out = out + wet * 0.2 * P["vreverb"]
+    if "lead" in buses and P["vdelay"] > 0:
+        say(89, "Écho calé sur le tempo…")
+        out = out + ducked_delay(buses["lead"], sr, prep.get("bpm"), 0.35 * P["vdelay"])
+    if P["depth"] > 0 and np.abs(short).max() > 0:
+        h = room(sr, 0.6, seed=5, predelay=0.01, size=0.5)
+        wet = np.stack([conv(short[:, c], h[:, c]) for c in range(2)], axis=1)
+        out = out + _fit(wet, n) * 0.15 * P["depth"]
+    if prep.get("bpm") and P["vdelay"] > 0 and "lead" in buses:
+        detail.append(["Voix principale", "—", "—", "—", f"écho calé sur le tempo ({prep['bpm']:.0f} BPM), seulement entre les phrases"])
+    say(91, "Équilibre du mix complet…")
+    tone = tone_curve(prep["rough_mid"], P["sound"], P["tone"])
+    if np.abs(tone).max() >= 0.3:
+        out = apply_eq(out, sr, tone, tone)
+        z = lambda lo, hi: tone[(GRID > lo) & (GRID < hi)]
+        low, mud, hard, hi = float(z(30, 120).max()), float(z(150, 900).min()), float(z(2000, 7000).min()), float(z(8000, 16000).max())
+        detail.append(["Mix complet", "—", "—", "—", ", ".join(s for s in (
+            f"grave +{_n(low)} dB" if low > 0.3 else "", f"bas-médiums −{_n(-mud)} dB (son carton)" if mud < -0.3 else "",
+            f"médiums durs −{_n(-hard)} dB" if hard < -0.3 else "", f"air +{_n(hi)} dB" if hi > 0.3 else "") if s) or "équilibre retouché"])
     say(94, "Liant…")
-    if glue > 0:
-        out, _ = compress(out, sr, 1 + 0.5 * glue, att=0.03, rel=0.25)
-    pk = float(peaks4(out).max())
-    out = out * (10 ** (-6 / 20) / max(EPS, pk))                    # marge de 6 dB : prêt pour le mastering
+    if P["glue"] > 0:
+        out, _ = compress(out, sr, 1 + 0.5 * P["glue"], att=0.03, rel=0.25)
+    if P["warmth"] > 0:
+        out = warm(out, 3.0 * P["warmth"])
+    out = out[a - a0:]
+    out = out * (10 ** (-6 / 20) / max(EPS, float(peaks4(out).max())))     # marge de 6 dB : prêt pour le mastering
     return out.astype(np.float32), detail
+
+
+# --- effets de voix posés sur des passages, et deuxième voix créée depuis la prise ------------------------------
+FX_KINDS = [["double", "Deuxième voix (derrière, décalée)"], ["doubles", "Doubles gauche et droite"], ["sat", "Saturation"],
+            ["phone", "Téléphone"], ["radio", "Radio, lo-fi"], ["throw", "Écho de fin de phrase"], ["verb", "Grande réverbe"],
+            ["open", "Filtre qui s'ouvre"], ["wide", "Voix large"]]
+
+
+def _lp(fc, slope=24):
+    return -np.maximum(0, np.log2(GRID / fc)) * slope
+
+
+def _wobble(n, sr, seed, rate=0.8):
+    """Une courbe lente et irrégulière entre −1 et 1 (comme une vraie personne qui ne refait jamais pareil)."""
+    rng = np.random.default_rng(seed)
+    k = max(4, int(n / sr * rate) + 4)                             # un point toutes les 1/rate secondes
+    pts = rng.uniform(-1, 1, k)
+    v = np.interp(np.linspace(0, k - 1, n), np.arange(k), pts)
+    w = max(3, int(sr / rate / 3))
+    c = np.convolve(v, np.hanning(w) / np.hanning(w).sum(), mode="same")
+    return c / max(1e-9, float(np.abs(c).max()))
+
+
+def _vdelay(x, d):
+    """Retard variable (en échantillons, fractionnaire) : y[n] = x[n − d[n]]. Un retard qui bouge change aussi un peu la
+    hauteur : c'est ce qui rend une deuxième voix crédible."""
+    n = len(x)
+    pos = np.arange(n) - d
+    pos = np.clip(pos, 0, n - 1)
+    i = np.floor(pos).astype(np.int64)
+    f = (pos - i)[:, None] if x.ndim == 2 else pos - i
+    j = np.minimum(i + 1, n - 1)
+    return (x[i] * (1 - f) + x[j] * f).astype(np.float32)
+
+
+def double_voice(x, sr, seed=1, base_ms=24.0, depth_ms=9.0):
+    """Une deuxième prise imaginée à partir de la première : en retard de 15 à 35 ms, un timing qui flotte, une hauteur qui
+    varie de quelques centièmes de ton, un timbre plus fin et plus sombre, plus compressée. Elle se place derrière la voix."""
+    n = len(x)
+    m = (x[:, 0] + x[:, 1]) / 2 if x.ndim == 2 else x
+    v = (depth_ms * _wobble(n, sr, seed, 0.35) + 1.5 * _wobble(n, sr, seed + 7, 1.5)) * sr / 1000
+    sl = float(np.abs(np.diff(v)).max()) if n > 1 else 0.0
+    if sl > 0.005:                                                # au plus ±8 centièmes de ton : une autre prise, pas un effet
+        v = v * (0.005 / sl)
+    y = _vdelay(m, base_ms * sr / 1000 + v)
+    amp = 10 ** (1.2 * _wobble(n, sr, seed + 3, 1.5) / 20)          # la deuxième prise ne pousse pas pareil
+    y = y * amp
+    eq = _hp(220, 12) + _bell(3000, -2.0, 1.5) + _shelf(9000, -2.5) + _bell(700, -1.0, 1.0)
+    y2 = apply_eq(np.stack([y, y], axis=1), sr, eq, eq)
+    y2, _ = compress(y2, sr, 4.0, att=0.004, rel=0.08)
+    return y2.astype(np.float32)
+
+
+def _env(n, a, b, fade):
+    e = np.zeros(n, dtype=np.float32)
+    a, b = max(0, a), min(n, b)
+    if b <= a:
+        return e
+    e[a:b] = 1
+    f = min(fade, (b - a) // 2)
+    if f > 1:
+        r = (0.5 - 0.5 * np.cos(np.linspace(0, np.pi, f))).astype(np.float32)
+        e[a:a + f] = r
+        e[b - f:b] = r[::-1]
+    return e
+
+
+def voice_regions(lead, sr, regs, a0, bpm):
+    """Applique les passages choisis par l'utilisateur sur la voix principale. Renvoie (voix, couche en plus, envoi réverbe)."""
+    n = len(lead)
+    extra = np.zeros_like(lead)
+    xsend = np.zeros_like(lead)
+    used = False
+    for k, r in enumerate(regs[:40]):
+        try:
+            a = int(float(r["start"]) * sr) - a0
+            b = int(float(r["end"]) * sr) - a0
+            kind, amt = str(r.get("type", "double")), float(r.get("amount", 0.6))
+        except (KeyError, TypeError, ValueError):
+            continue
+        tail = int(sr * 3.0) if kind in ("throw", "verb") else 0
+        if b <= 0 or a >= n or b - a < int(0.05 * sr):
+            continue
+        e = _env(n, a, b, int(0.03 * sr))[:, None]
+        lo, hi = max(0, a - int(0.1 * sr)), min(n, b + int(0.1 * sr) + tail)
+        seg = lead[lo:hi]
+        eloc = e[lo:hi]
+        if kind in ("double", "doubles"):
+            g = 10 ** ((-14 + 8 * amt) / 20)                      # de −14 à −6 dB sous la voix
+            if kind == "double":
+                d = double_voice(seg, sr, seed=11 + k)
+                extra[lo:hi] += d * eloc * g
+                xsend[lo:hi] += d * eloc * g * 1.5
+            else:
+                for s, side in ((21 + k, -1), (37 + k, 1)):
+                    d = double_voice(seg, sr, seed=s, base_ms=18 + 10 * (side > 0))
+                    th = (side * 0.75 + 1) * math.pi / 4
+                    d = d * np.array([math.cos(th), math.sin(th)], dtype=np.float32) * math.sqrt(2)
+                    extra[lo:hi] += d * eloc * g * 0.8
+                    xsend[lo:hi] += d * eloc * g
+            used = True
+            continue
+        if kind in ("throw", "verb"):                              # s'ajoute après la phrase, sans toucher à la voix
+            src = seg * eloc
+            if kind == "throw":
+                dl = (60.0 / bpm if bpm else 0.375)
+                while dl > 0.6:
+                    dl /= 2
+                kk = int(sr * dl)
+                m = (src[:, 0] + src[:, 1]) / 2
+                m = conv(m, low_fir(5000, sr, 513), 256)
+                m = m - conv(m, low_fir(400, sr, 1025), 512)
+                out = np.zeros_like(src)
+                for rep in range(6):
+                    sh = kk * (rep + 1)
+                    if sh >= len(m):
+                        break
+                    out[sh:, rep % 2] += m[:len(m) - sh] * (0.55 ** rep)
+                extra[lo:hi] += out * (0.35 + 0.5 * amt)
+            else:
+                h = room(sr, 3.2, seed=19, predelay=0.03, size=1.6)
+                f = _hp(300, 12) + _shelf(7000, -6)
+                h = np.stack([conv(h[:, c], min_phase(GRID, f, sr, 1024)) for c in range(2)], axis=1)
+                wet = np.stack([conv(src[:, c], h[:, c]) for c in range(2)], axis=1)
+                extra[lo:hi] += wet[:hi - lo] * (0.25 + 0.45 * amt)
+            used = True
+            continue
+        # effets qui remplacent la voix sur le passage (fondu de 30 ms à l'entrée et à la sortie)
+        if kind == "sat":
+            fx = warm(seg, 6 + 14 * amt)
+            fx = apply_eq(fx, sr, _shelf(7000, -3 * amt), _shelf(7000, -3 * amt))
+        elif kind == "phone":
+            c = _hp(400, 30) + _lp(3400, 30) + _bell(1500, 3, 1.5)
+            fx = warm(apply_eq(seg, sr, c, c), 6 + 6 * amt)
+        elif kind == "radio":
+            c = _hp(250, 24) + _lp(5500, 24) + _bell(1200, 2, 1.5)
+            fx = warm(apply_eq(seg, sr, c, c), 4 + 6 * amt)
+            step = max(1, int(3 * amt))                            # un peu de grain numérique
+            if step > 1:
+                fx = np.repeat(fx[::step], step, axis=0)[:len(fx)]
+                fx = conv(fx, low_fir(7000, sr, 257), 128)
+        elif kind == "open":
+            L = len(seg)
+            t = np.clip((np.arange(L) - (a - lo)) / max(1, b - a), 0, 1)[:, None]
+            v = [conv(seg, low_fir(fc, sr, 1025), 512) for fc in (400, 1200, 3500)] + [seg]
+            w = t * 3
+            fx = np.zeros_like(seg)
+            for i in range(4):
+                fx += v[i] * np.clip(1 - np.abs(w - i), 0, 1)
+        elif kind == "wide":
+            l = double_voice(seg, sr, seed=51 + k, base_ms=12, depth_ms=4)
+            r = double_voice(seg, sr, seed=73 + k, base_ms=16, depth_ms=4)
+            fx = seg * 0.8 + np.stack([l[:, 0], r[:, 1]], axis=1) * (0.35 + 0.35 * amt)
+        else:
+            continue
+        mix_amt = 1.0 if kind in ("phone", "radio", "open") else 0.5 + 0.5 * amt
+        lead[lo:hi] = seg * (1 - eloc * mix_amt) + fx.astype(np.float32) * eloc * mix_amt
+    return lead, (extra if used else None), xsend
+
+
+def integrate(lead, beat, sr, amt):
+    """La voix dans la prod, pas posée dessus : elle sature un peu plus quand la prod pousse (comme si elles passaient dans la
+    même console), avec la même couleur."""
+    hop = max(16, sr // 1000)
+    lv = _level(beat, hop)
+    e = np.clip((lv - (_top(lv, 90) - 12)) / 12, 0, 1)
+    e = _follow(e, 0.01, 0.15, hop / sr)
+    drive = _expand(e * 7.0 * amt + 1.0 * amt, hop, len(lead))[:, None]
+    g = 10 ** (drive / 20)
+    pk = float(np.percentile(np.abs(lead), 99.9)) + EPS
+    u = lead / pk
+    y = np.tanh(u * g) / g * pk
+    l0 = float((lead ** 2).mean())
+    return (y * math.sqrt(l0 / max(EPS, float((y ** 2).mean())))).astype(np.float32)
+
+
+def vocal_plate(sr):
+    h = room(sr, 1.0, seed=11, predelay=0.08, size=0.7)
+    f = _hp(400, 12) + _shelf(6000, -9)
+    return np.stack([conv(h[:, c], min_phase(GRID, f, sr, 1024)) for c in range(2)], axis=1).astype(np.float32)
+
+
+def tone_curve(mid, sound, amount):
+    """Correction du mix complet vers le son visé (voir bus_tone), à partir d'une analyse faite une fois."""
+    if amount <= 0:
+        return np.zeros_like(GRID)
+    t = None
+    if isinstance(sound, str) and sound[:2] in ("b:", "u:"):
+        import cibles
+        t = cibles.get(sound)
+    if t is not None:
+        import cibles
+        cur = cibles.correction(mid, t, amount, 5.0)
+    else:
+        cur = match_curve(mid, neutral_curve(), amount * 0.7, 3.5)
+    cur = np.where((GRID > 2000) & (GRID < 7000), np.maximum(cur, -1.5), cur)    # la présence de la voix vit là : on y touche peu
+    return _smooth(np.where(GRID < 30, np.minimum(cur, 0), cur), 0.33)
+
+
+def mix(tracks, sr, voice=0.0, carve=0.5, glue=0.5, reverb=0.25, ess=0.5, say=None, vstyle="auto", eqv=0.85, dn=0.5,
+        punch=0.7, airv=0.6, sound=None, P=None):
+    """tracks : [{name, x, role, gain, pan}] → (mix, détail par piste). Ancienne façon d'appeler : préparation + rendu d'un coup."""
+    say = say or (lambda p, t: None)
+    Q = {**MIX_DEFAULTS, "voice_db": voice, "carve": carve, "glue": glue, "vcomp": glue, "ess": ess, "vstyle": vstyle,
+         "eqv": eqv, "denoise": dn, "punch": punch, "air": airv, "sound": sound or "auto",
+         "vreverb": reverb * 0.8, "vdelay": reverb, "depth": reverb * 0.8, **(P or {})}
+    prep = mix_prepare(tracks, sr, Q, say=lambda p, t: say(p * 0.6, t))
+    return mix_render(prep, Q, say=lambda p, t: say(60 + p * 0.4, t))
 
 
 VSTYLE_OPTS = [[k, v[0]] for k, v in VOICE_STYLES.items() if k != "ia"]
@@ -1267,6 +2021,15 @@ MIX_TARGETS = [["auto", "Auto (selon le style)"], ["-16", "Podcast, Apple (−16
               F("ess", "Adoucir les « s » (%)", "range", 50, min=0, max=100, step=5),
               F("glue", "Compression (%)", "range", 50, min=0, max=100, step=5, hint="Plus haut = plus dense, plus régulier"),
               F("reverb", "Réverbération de la voix (%)", "range", 0, min=0, max=100, step=5),
+              F("depth", "Profondeur du mix (%)", "range", 25, min=0, max=100, step=5,
+                hint="Plusieurs pistes : réverbérations et écho dosés par rôle, pour que le mix ne soit pas plat et collé"),
+              F("air", "Air sur la voix (%)", "range", 60, min=0, max=100, step=5,
+                hint="Brillance recréée au-dessus de 7 kHz, même quand la prise en manque"),
+              F("punch", "Punch de la batterie (%)", "range", 60, min=0, max=100, step=5,
+                hint="Plusieurs pistes : attaques mises en avant et compression parallèle sur la batterie"),
+              F("sound", "Son visé", "select", "auto", options=[["auto", "Neutre"]],
+                hint="Le mix complet est comparé à ce son : grave qui manque, bas-médiums en trop (son « carton »), médiums durs, air. "
+                     "Le mastering final suit aussi ce son"),
               F("voice", "Voix dans le mix", "seg", "0", options=[["-2", "En retrait"], ["0", "Équilibrée"], ["2", "En avant"]],
                 hint="Seulement avec plusieurs pistes"),
               F("carve", "Place pour la voix (%)", "range", 50, min=0, max=100, step=5, hint="Plusieurs pistes : les instruments s'écartent quand la voix est là"),
@@ -1276,6 +2039,20 @@ MIX_TARGETS = [["auto", "Auto (selon le style)"], ["-16", "Podcast, Apple (−16
       note="Une seule piste de voix : elle ressort traitée à côté de l'originale (nom + « _voix »), prête à publier. Plusieurs pistes : "
            "elles doivent démarrer au même moment (export « pistes séparées ») ; vérifie le rôle de chaque piste, c'est lui qui décide du "
            "traitement. Tu peux aussi déposer un dossier entier.")
+def mix_params(o):
+    """Réglages de la page Mixage → réglages du mixeur (la page Studio, elle, les règle tous un par un)."""
+    pc = lambda k, d: float(o.get(k, d)) / 100
+    depth = pc("depth", 25)
+    P = {**MIX_DEFAULTS, "voice_db": float(o.get("voice", 0)), "carve": pc("carve", 50), "glue": pc("glue", 50), "vcomp": pc("glue", 50),
+         "ess": pc("ess", 50), "vstyle": o.get("vstyle", "auto"), "eqv": pc("eqv", 85), "denoise": pc("denoise", 50),
+         "punch": pc("punch", 70), "air": pc("air", 60), "sound": o.get("sound", "auto") or "auto",
+         "vreverb": pc("reverb", 0) or depth * 0.8, "vdelay": depth, "depth": depth * 0.8}
+    adv = o.get("advanced")
+    if isinstance(adv, dict):
+        P.update({k: v for k, v in adv.items() if k in MIX_DEFAULTS})
+    return P
+
+
 def t_mixage(ctx, files, o):
     per = o["tracks"] if isinstance(o["tracks"], dict) else {}
     auto = mix_inspect_roles(files)
@@ -1297,8 +2074,7 @@ def t_mixage(ctx, files, o):
     raw = np.zeros((max(len(t["x"]) for t in tracks), 2), dtype=np.float32)
     for t in tracks:
         raw[:len(t["x"])] += t["x"]
-    y, detail = mix(tracks, sr, float(o["voice"]), pc("carve"), pc("glue"), pc("reverb"), pc("ess"),
-                    say=lambda p, t: ctx.step(14 + p * 0.5, t), vstyle=o["vstyle"], eqv=pc("eqv"), dn=pc("denoise"))
+    y, detail = mix(tracks, sr, say=lambda p, t: ctx.step(14 + p * 0.5, t), P=mix_params(o))
     del tracks
     folder_name = os.path.join(os.path.dirname(files[0]), "Mix.wav")
     out = ctx.out(folder_name, "", ".wav")
@@ -1311,6 +2087,11 @@ def t_mixage(ctx, files, o):
         ref = ref_analysis(o["ref"], sr) if o["ref"] and os.path.isfile(o["ref"]) else None
         mo = {"eq": 0.6, "eq_max": 5.0, "stereo": 0.5, "dyn": 0.5, "ceil": -1.0, "power": "normal",
               "target": (None if ref else -14.0) if o["target"] == "auto" else float(o["target"])}
+        snd = o.get("sound", "auto")
+        if not ref and isinstance(snd, str) and snd[:2] in ("b:", "u:"):
+            mo.update(style=snd, power="loud", stereo=0.55, eq=0.8)
+            if o["target"] == "auto":
+                mo["target"] = None                               # volume de la cible apprise
         z, info = master(y, sr, ref, say=lambda p, t: ctx.step(66 + p * 0.26, t), **mo)
         m_out = ctx.out(folder_name, "_master", ".wav")
         save(m_out, z, sr, ENC["wav24"][1])
@@ -1330,7 +2111,7 @@ def _voice_alone(ctx, t, sr, o, pc):
     lufs = VOICE_STYLES[st][1]["lufs"] if o["target"] == "auto" else float(o["target"])
     x = t["x"]
     y, info = voice_chain(x, sr, st, pc("denoise"), pc("eqv"), pc("ess"), 2 * pc("glue"), pc("reverb"), lufs if o["master"] else None,
-                          say=lambda p, s: ctx.step(15 + p * 0.75, s))
+                          say=lambda p, s: ctx.step(15 + p * 0.75, s), airv=pc("air") if "air" in o else 0.0)
     out = ctx.out(t["path"], "_voix", ".wav")
     save(out, y, sr, ENC["wav24"][1])
     ctx.add(out)
@@ -1349,3 +2130,32 @@ def _voice_alone(ctx, t, sr, o, pc):
                                            {"label": "Voix de studio visée", "v": _curve(info["target"])}]}
     n = sum(1 for f in info["finds"] if " : " in f and "rien" not in f)
     ctx.say(f"Voix prête : {_n(a['I'])} LUFS, {n} réglage{'s' if n > 1 else ''} fait{'s' if n > 1 else ''}.")
+
+
+# ==========================================================================
+# OUTIL : apprendre un son (cible de mastering)
+# ==========================================================================
+@tool("cible", "Apprendre un son", "audio",
+      "Donne 10 à 30 titres que tu aimes : Moby mesure leur équilibre, leur largeur, leur punch et leur volume, "
+      "et en fait un style de mastering à ton nom.",
+      accept=SOUND, per_file=False, min_files=3, button="Apprendre",
+      fields=[F("name", "Nom du style", "text", "", placeholder="Rap FR, mes sons préférés…")],
+      note="Prends des titres finis (masterisés), du même univers, en bonne qualité. Rien n'est copié : seuls des chiffres sont gardés. "
+           "Le style apparaît ensuite dans « Mastering », menu « Style ». Tu peux aussi déposer un dossier entier.")
+def t_cible(ctx, files, o):
+    import cibles
+    name = " ".join(str(o.get("name") or "").split()) or "Mon son"
+    t, skipped = cibles.build(files, name, say=lambda p, s: ctx.step(2 + p * 0.9, s))
+    tid = cibles.save(t)
+    refresh_styles()
+    ctx.table(f"Ce que Moby a appris sur {t['n']} titres · {t['name']}", ["Mesure", "Typique", "La moitié des titres"], cibles.describe(t))
+    if skipped:
+        ctx.table("Titres mis de côté", ["Titre", "Raison"], [[os.path.basename(p), r] for p, r in skipped])
+    ctx.job.report["target_id"] = tid
+    ctx.say(f"Style « {t['name']} » appris sur {t['n']} titres. Il est dans Mastering, menu « Style ».")
+
+
+try:
+    refresh_styles()
+except Exception as e:                                           # une cible abîmée ne doit pas empêcher Moby de démarrer
+    log_error(f"Cibles de mastering : {e}")

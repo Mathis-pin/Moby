@@ -1,0 +1,451 @@
+"""
+Studio : mixage et mastering réglés automatiquement, puis ajustables à l'oreille, en direct.
+
+Une session garde en mémoire le travail lent (lecture des pistes, nettoyage des voix, analyse du morceau) ; chaque réglage ne
+refait que le rendu d'un passage d'une vingtaine de secondes, joué en boucle. « Original » et « Moby » sont toujours au même
+volume : on juge le son, pas qui joue le plus fort. L'export refait le morceau entier avec exactement les mêmes réglages.
+"""
+import json
+import os
+import re
+import shutil
+import threading
+import time
+import uuid
+
+import numpy as np
+
+import outils as O
+import son as S
+
+SR = 48000
+SEG = 22.0                                        # secondes écoutées en boucle
+WORK = os.path.join(O.WORK_DIR, "studio")
+PRESETS = os.path.join(O.DEP_DIR, "presets")
+
+# --------------------------------------------------------------------------
+# Les réglages : clé, libellé, groupe, type, bornes, et s'ils sont visibles sans « Réglages avancés »
+# --------------------------------------------------------------------------
+def _r(key, label, group, lo, hi, step, unit="%", basic=False, hint="", slow=False, scale=100.0):
+    return {"key": key, "label": label, "group": group, "type": "range", "min": lo, "max": hi, "step": step, "unit": unit,
+            "basic": basic, "hint": hint, "slow": slow, "scale": scale}
+
+
+MIX_FIELDS = [
+    _r("voice_db", "Volume de la voix", "Voix", -6, 6, 0.5, "dB", True, "Par rapport au réglage automatique", scale=1),
+    _r("presence", "Présence de la voix", "Voix", 0, 100, 5, basic=True, hint="Fait ressortir la voix devant la prod (autour de 3 kHz)"),
+    _r("air", "Air sur la voix", "Voix", 0, 100, 5, basic=True, hint="Brillance au-dessus de 7 kHz, recréée même si la prise en manque"),
+    _r("vreverb", "Réverbe de la voix", "Voix", 0, 100, 5, basic=True, hint="Derrière la voix : elle s'efface quand tu rappes"),
+    _r("vdelay", "Écho de la voix", "Voix", 0, 100, 5, hint="Calé sur le tempo, seulement entre les phrases"),
+    _r("vcomp", "Compression de la voix", "Voix", 0, 100, 5, hint="Plus haut : voix plus régulière, plus collée devant"),
+    _r("ess", "Dé-esseur", "Voix", 0, 100, 5, hint="Adoucit les « s » et les « ch » qui sifflent"),
+    _r("back_db", "Volume", "Chœurs et doubles", -8, 6, 0.5, "dB", hint="Chœurs, doubles, 2e voix enregistrées et créées", scale=1),
+    _r("back_presence", "Présence", "Chœurs et doubles", 0, 100, 5),
+    _r("back_air", "Air", "Chœurs et doubles", 0, 100, 5),
+    _r("back_reverb", "Réverbe", "Chœurs et doubles", 0, 100, 5),
+    _r("back_width", "Largeur", "Chœurs et doubles", 0, 100, 5, hint="Écart gauche-droite des chœurs"),
+    _r("back_comp", "Compression", "Chœurs et doubles", 0, 100, 5),
+    _r("beat_db", "Volume de la prod", "Prod", -6, 6, 0.5, "dB", True, "Par rapport au réglage automatique", scale=1),
+    _r("punch", "Punch", "Prod", 0, 100, 5, basic=True, hint="Attaques de la batterie et de l'instru mises en avant"),
+    _r("low_db", "Basse", "Prod", -6, 6, 0.5, "dB", hint="Volume de la piste de basse (plusieurs pistes)", scale=1),
+    _r("carve", "Place pour la voix", "Prod", 0, 100, 5, hint="La prod s'écarte un peu quand la voix est là"),
+    _r("width", "Largeur stéréo", "Prod", 0, 100, 5, hint="Placement gauche-droite des instruments et des chœurs"),
+    _r("depth", "Profondeur des instruments", "Prod", 0, 100, 5, hint="Petite pièce autour des instruments et de la caisse claire"),
+    {"key": "sound", "label": "Son visé", "group": "Ensemble", "type": "select", "options": [["auto", "Neutre"]], "basic": True,
+     "hint": "L'équilibre de tout le mix est comparé à ce son"},
+    _r("integ", "Intégration à la prod", "Ensemble", 0, 100, 5, True,
+       "La voix sature un peu quand la prod pousse et partage sa pièce : dans la prod, pas posée dessus"),
+    _r("tone", "Correction vers le son visé", "Ensemble", 0, 100, 5),
+    _r("glue", "Liant (compression d'ensemble)", "Ensemble", 0, 100, 5),
+    _r("warmth", "Chaleur (saturation de bande)", "Ensemble", 0, 100, 5),
+    _r("denoise", "Réduction du souffle", "Nettoyage", 0, 100, 5, slow=True, hint="Refait le nettoyage des voix (quelques secondes)"),
+    _r("eqv", "Correction des fréquences de la voix", "Nettoyage", 0, 100, 5, slow=True, hint="Refait le nettoyage des voix"),
+]
+MASTER_FIELDS = [
+    {"key": "m_on", "label": "Mastering", "group": "Mastering", "type": "toggle", "basic": True},
+    {"key": "m_style", "label": "Style", "group": "Mastering", "type": "select", "options": [], "basic": True},
+    _r("m_target", "Volume final", "Mastering", -16, -7, 0.5, "LUFS", True, "−14 : streaming ; −10 à −9 : rap actuel", scale=1),
+    _r("m_eq", "Correction des fréquences", "Mastering", 0, 100, 5),
+    _r("m_low", "Grave", "Mastering", -4, 4, 0.5, "dB", hint="Étagère sous 90 Hz", scale=1),
+    _r("m_high", "Air", "Mastering", -4, 4, 0.5, "dB", hint="Étagère au-dessus de 9 kHz", scale=1),
+    _r("m_polish", "Brillance", "Mastering", 0, 100, 5, hint="Harmoniques recréées tout en haut"),
+    _r("m_warmth", "Chaleur", "Mastering", 0, 100, 5, hint="Saturation de bande très légère"),
+    _r("m_dyn", "Compression", "Mastering", 0, 100, 5, hint="Par bandes, 2 dB au plus"),
+    _r("m_clip", "Écrêtage des pointes", "Mastering", 0, 6, 0.5, "dB", hint="Garde le punch à fort volume", scale=1),
+    _r("m_width", "Largeur", "Mastering", 0, 100, 5),
+    _r("m_ceil", "Plafond", "Mastering", -2, -0.1, 0.1, "dBTP", scale=1),
+]
+MASTER_DEFAULTS = {"m_on": True, "m_style": "auto", "m_target": -11.0, "m_eq": 0.8, "m_low": 0.0, "m_high": 0.0, "m_polish": 1.0,
+                   "m_warmth": 1.0, "m_dyn": 0.6, "m_clip": 4.0, "m_width": 0.55, "m_ceil": -1.0}
+
+
+def fields(kind):
+    import cibles
+    targets = [[k, f"{t['name']} · appris sur {t['n']} titres"] for k, t in cibles.targets()]
+    out = []
+    for f in (MIX_FIELDS if kind == "mix" else []) + MASTER_FIELDS:
+        f = dict(f)
+        if f["key"] == "sound":
+            f["options"] = [["auto", "Neutre"]] + targets
+        if f["key"] == "m_style":
+            f["options"] = [["auto", "Auto (d'après le morceau)"]] + targets + [[k, v[0]] for k, v in S.MSTYLES.items()]
+        out.append(f)
+    return out
+
+
+def defaults(kind, sound="auto"):
+    import cibles
+    P = {k: v for k, v in S.MIX_DEFAULTS.items() if k != "vstyle"} if kind == "mix" else {}
+    if kind == "mix":
+        P.update(tracks={}, regions=[], roles={})
+    P.update(MASTER_DEFAULTS)
+    t = cibles.get(sound) if sound != "auto" else None
+    if t is None:
+        tg = cibles.targets()
+        if tg:
+            sound, t = tg[0]
+    if t is not None:
+        if kind == "mix":
+            P["sound"] = sound
+        P["m_style"] = sound
+        P["m_target"] = round(float(t["lufs"]["25"]) * 2) / 2
+    return P
+
+
+# --------------------------------------------------------------------------
+# Session
+# --------------------------------------------------------------------------
+class Session:
+    def __init__(self, kind, files, roles):
+        self.id = uuid.uuid4().hex[:10]
+        self.kind, self.files, self.roles = kind, files, roles
+        self.dir = os.path.join(WORK, self.id)
+        os.makedirs(self.dir, exist_ok=True)
+        self.lock = threading.Lock()
+        self.phase, self.pct, self.text, self.error = "prepare", 0.0, "Lecture des pistes…", ""
+        self.P = defaults(kind)
+        self.prep = None                                    # mixage : préparation des pistes
+        self.tracks = []
+        self.src = None                                     # mastering seul : le morceau
+        self.plan = None                                    # analyse du morceau entier pour le mastering
+        self.n = 0
+        self.seg = (0, 0)
+        self.gen = 0                                        # numéro du dernier réglage demandé
+        self.done_gen = -1
+        self.files_out = {}                                 # rendu prêt : {"orig": chemin, "moby": chemin}
+        self.detail = []
+        self.ms = 0
+        self.export = None                                  # {"state", "pct", "text", "paths"}
+        self.peaks = []
+        self.want = threading.Event()
+        self.alive = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    # -- travail de fond : préparation, puis un rendu à chaque nouveau réglage (le dernier demandé gagne)
+    def _say(self, p, t):
+        self.pct, self.text = p, t
+
+    def _run(self):
+        try:
+            self._prepare()
+            self.phase = "ready"
+            self.want.set()
+            while self.alive:
+                self.want.wait(0.5)
+                if not self.alive:
+                    break
+                if not self.want.is_set():
+                    continue
+                self.want.clear()
+                self._render()
+        except Exception as e:
+            O.log_error(f"Studio : {e}")
+            self.phase, self.error = "error", str(e) if isinstance(e, S.ToolError) else "Le Studio n'a pas pu préparer ces fichiers."
+
+    def _prepare(self):
+        if self.kind == "mix":
+            tracks = []
+            for k, f in enumerate(self.files):
+                self._say(2 + 20 * k / len(self.files), f"Lecture de {os.path.basename(f)}…")
+                tracks.append({"name": os.path.basename(f), "path": f, "x": S.load(f, SR), "role": self.roles.get(f) or "inst",
+                               "gain": 0.0, "pan": None})
+            raw = np.zeros((max(len(t["x"]) for t in tracks), 2), dtype=np.float32)
+            for t in tracks:
+                raw[:len(t["x"])] += t["x"]
+            self.raw = raw
+            self.tracks = tracks
+            self.prep = S.mix_prepare(tracks, SR, {**S.MIX_DEFAULTS, **self.P}, say=lambda p, t: self._say(22 + p * 0.45, t))
+            self.n = self.prep["n"]
+            ref = sum(q["x"] * 10 ** (S.ROLE_LU[q["role"]] / 20) for q in self.prep["tracks"] if not q.get("silent"))
+        else:
+            self._say(5, "Lecture du morceau…")
+            self.src = S.load(self.files[0], SR)
+            self.raw = self.src
+            self.n = len(self.src)
+            ref = self.src
+        self._say(70, "Choix du passage à écouter…")
+        self.peaks = _peaks(ref)
+        self.seg = _loudest(ref, int(SEG * SR))
+        self._say(75, "Analyse du morceau pour le mastering…")
+        self._plan(ref if self.kind == "master" else None)
+
+    def _plan(self, mixed=None):
+        """Analyse du morceau entier (équilibre, dynamique) : le mastering d'un extrait se règle comme celui du morceau."""
+        if mixed is None:
+            mixed, _ = S.mix_render(self.prep, self._mixP(), say=lambda p, t: self._say(75 + p * 0.2, "Premier mix complet…"))
+        self.plan = None
+        self.plan_mixed = mixed
+
+    def _mixP(self):
+        return {k: v for k, v in self.P.items() if k in S.MIX_DEFAULTS or k in ("tracks", "regions")}
+
+    def _mkw(self):
+        P = self.P
+        st = P["m_style"]
+        return {"eq": float(P["m_eq"]), "dyn": float(P["m_dyn"]), "stereo": float(P["m_width"]), "ceil": float(P["m_ceil"]),
+                "target": float(P["m_target"]), "power": "loud", "style": st if st != "auto" else "auto"}
+
+    def _mextra(self, fast):
+        P = self.P
+        return {"clip": float(P["m_clip"]), "polish": float(P["m_polish"]), "warmth": float(P["m_warmth"]),
+                "low": float(P["m_low"]), "high": float(P["m_high"]), "fast": fast}
+
+    def _render(self):
+        with self.lock:
+            gen, P = self.gen, dict(self.P)
+        t0 = time.time()
+        a, b = self.seg
+        self._say(0, "Rendu…")
+        self.phase = "render"
+        if self.kind == "mix":
+            roles = P.get("roles") or {}
+            moved = False
+            for t in self.tracks:                                # rôle changé à la main : cette piste est refaite
+                r = roles.get(t["name"])
+                if r and r != t["role"] and r in S.ROLE_LU:
+                    t["role"] = r
+                    moved = True
+            if moved or self.prep.get("key") != tuple(P.get(k, S.MIX_DEFAULTS[k]) for k in S.PREP_KEYS):
+                self._say(5, "Préparation des pistes modifiées…")
+                self.prep = S.mix_prepare(self.tracks, SR, {**S.MIX_DEFAULTS, **self._mixP()}, old=self.prep)
+            y, detail = S.mix_render(self.prep, self._mixP(), a, b, say=lambda p, t: self._say(p * 0.6, t))
+            self.detail = detail
+        else:
+            y = self.src[a:b]
+        orig = self.raw[a:b]
+        if P["m_on"]:
+            if self.plan is None:                            # analyse du mastering : sur le premier mix complet
+                self._say(55, "Analyse du morceau entier…")
+                _, info = S.master(self.plan_mixed, SR, None, **self._mkw(), extra={**self._mextra(True), "plan_only": True})
+                self.plan = info["plan"]
+            y, info = S.master(y, SR, None, **self._mkw(), plan=self.plan, extra=self._mextra(True),
+                               say=lambda p, t: self._say(60 + p * 0.35, t))
+            self.minfo = info
+        if gen != self.gen:                                  # un réglage plus récent attend : on ne publie pas celui-ci
+            self.want.set()
+            return
+        lv = min(-14.0, S.loudness(orig, SR)["I"], S.loudness(y, SR)["I"])
+        po = os.path.join(self.dir, "orig.wav")
+        pm = os.path.join(self.dir, f"moby_{gen}.wav")
+        if not os.path.exists(po):
+            S.save(po, _at(orig, lv), SR, S.ENC["wav16"][1])
+        S.save(pm, _at(y, lv), SR, S.ENC["wav16"][1])
+        old = self.files_out.get("moby")
+        self.files_out = {"orig": po, "moby": pm}
+        self.done_gen, self.ms = gen, int((time.time() - t0) * 1000)
+        self.phase = "ready"
+        self._say(100, "")
+        if old and old != pm:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+
+    # -- appelés par l'interface
+    def set(self, values):
+        with self.lock:
+            for k, v in (values or {}).items():
+                if k in ("tracks", "roles") and isinstance(v, dict):
+                    self.P[k] = v
+                elif k == "regions" and isinstance(v, list):
+                    self.P[k] = v[:40]
+                elif k in self.P and not isinstance(self.P[k], (dict, list)):
+                    self.P[k] = v if isinstance(self.P[k], str) or isinstance(v, str) else (bool(v) if isinstance(self.P[k], bool) else float(v))
+            self.gen += 1
+            if any(k in (values or {}) for k in ("m_style", "m_eq", "m_low", "m_high", "m_width")):
+                self.plan = None                                # l'équilibre visé change : on refait l'analyse
+            self.want.set()
+            return self.gen
+
+    def seek(self, start_s):
+        L = int(SEG * SR)
+        a = int(max(0, min(self.n - L, float(start_s) * SR)))
+        self.seg = (a, min(self.n, a + L))
+        try:
+            os.remove(os.path.join(self.dir, "orig.wav"))
+        except OSError:
+            pass
+        with self.lock:
+            self.gen += 1
+        self.want.set()
+
+    def state(self):
+        return {"id": self.id, "kind": self.kind, "phase": self.phase, "pct": round(self.pct), "text": self.text, "error": self.error,
+                "gen": self.gen, "done": self.done_gen, "files": self.files_out, "ms": self.ms, "values": self.P,
+                "seg": [self.seg[0] / SR, self.seg[1] / SR], "dur": self.n / SR, "peaks": self.peaks,
+                "detail": self.detail[:60], "export": self.export,
+                "tracks": [{"name": t["name"], "role": t["role"]} for t in self.tracks] if self.kind == "mix" else [],
+                "fx_kinds": S.FX_KINDS, "roles": S.ROLES}
+
+    def start_export(self):
+        if self.export and self.export.get("state") == "running":
+            return
+        self.export = {"state": "running", "pct": 0, "text": "Mix du morceau entier…", "paths": []}
+        threading.Thread(target=self._export, args=(dict(self.P),), daemon=True).start()
+
+    def _export(self, P):
+        e = self.export
+        try:
+            src = self.files[0]
+            d = os.path.dirname(src)
+            # plusieurs pistes : le nom du dossier du projet ; un seul fichier : son nom
+            base = os.path.basename(d) if len(self.files) > 1 else os.path.splitext(os.path.basename(src))[0]
+            say = lambda p, t: e.update(pct=round(p), text=t)
+            if self.kind == "mix":
+                y, _ = S.mix_render(self.prep, {k: v for k, v in P.items() if k in S.MIX_DEFAULTS or k in ("tracks", "regions")},
+                                    say=lambda p, t: say(p * 0.5, t))
+                pm = _free(os.path.join(d, f"{base} - mix Studio.wav"))
+                S.save(pm, y, SR, S.ENC["wav24"][1])
+                e["paths"].append(pm)
+            else:
+                y = self.src
+            if P["m_on"]:
+                st = P["m_style"]
+                z, info = S.master(y, SR, None, eq=float(P["m_eq"]), dyn=float(P["m_dyn"]), stereo=float(P["m_width"]),
+                                   ceil=float(P["m_ceil"]), target=float(P["m_target"]), power="loud", style=st,
+                                   extra={"clip": float(P["m_clip"]), "polish": float(P["m_polish"]), "warmth": float(P["m_warmth"]),
+                                          "low": float(P["m_low"]), "high": float(P["m_high"])},
+                                   say=lambda p, t: say(50 + p * 0.48, t))
+                pz = _free(os.path.join(d, f"{base} - master Studio.wav"))
+                S.save(pz, z, SR, S.ENC["wav24"][1])
+                e["paths"].append(pz)
+                e["master"] = {"lufs": round(info["out"]["I"], 1), "tp": round(float(info.get("codec_tp") or 0), 1)}
+            e.update(state="done", pct=100, text="Terminé.")
+        except Exception as ex:
+            O.log_error(f"Studio, export : {ex}")
+            e.update(state="error", text=str(ex) if isinstance(ex, S.ToolError) else "L'export a échoué.")
+
+    def close(self):
+        self.alive = False
+        self.want.set()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def _at(x, lufs):
+    g = 10 ** ((lufs - S.loudness(x, SR)["I"]) / 20)
+    return np.clip(x * g, -1, 1).astype(np.float32)
+
+
+def _free(p):
+    k, (b, e) = 2, os.path.splitext(p)
+    while os.path.exists(p):
+        p = f"{b} ({k}){e}"
+        k += 1
+    return p
+
+
+def _peaks(x, n=600):
+    m = np.abs(x).max(axis=1) if x.ndim == 2 else np.abs(x)
+    k = max(1, len(m) // n)
+    v = m[: len(m) // k * k].reshape(-1, k).max(axis=1)
+    v = v / max(1e-9, float(v.max()))
+    return [round(float(q), 3) for q in v]
+
+
+def _loudest(x, L):
+    """Le passage le plus fort et le plus plein (souvent le refrain) : c'est là qu'un mix se juge."""
+    if len(x) <= L:
+        return (0, len(x))
+    m = (x[:, 0] ** 2 + x[:, 1] ** 2) if x.ndim == 2 else x ** 2
+    hop = SR // 2
+    e = np.add.reduceat(m, np.arange(0, len(m), hop))
+    w = max(1, L // hop)
+    c = np.convolve(e, np.ones(w), "valid")
+    i = int(np.argmax(c)) * hop
+    return (i, i + L)
+
+
+# --------------------------------------------------------------------------
+# Registre des sessions (une à la fois : le Studio garde beaucoup de son en mémoire)
+# --------------------------------------------------------------------------
+SESSIONS = {}
+
+
+def open_session(files, roles=None):
+    for s in list(SESSIONS.values()):
+        s.close()
+    SESSIONS.clear()
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(WORK, exist_ok=True)
+    roles = roles or S.mix_inspect_roles(files)
+    kind = "master" if len(files) == 1 and roles.get(files[0]) not in ("lead", "back") else "mix"
+    s = Session(kind, files, roles)
+    SESSIONS[s.id] = s
+    return s
+
+
+def get(sid):
+    return SESSIONS.get(sid)
+
+
+def close_all():
+    for s in list(SESSIONS.values()):
+        s.close()
+    SESSIONS.clear()
+
+
+# --------------------------------------------------------------------------
+# Préréglages : enregistrés, exportés, importés
+# --------------------------------------------------------------------------
+def _slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "reglage"
+
+
+def presets():
+    out = []
+    if os.path.isdir(PRESETS):
+        for f in sorted(os.listdir(PRESETS)):
+            if f.endswith(".json"):
+                try:
+                    d = json.load(open(os.path.join(PRESETS, f), encoding="utf-8"))
+                    out.append({"id": f[:-5], "name": d.get("name", f[:-5]), "values": d.get("values", {})})
+                except Exception:
+                    pass
+    return out
+
+
+def preset_save(name, values):
+    name = " ".join(str(name or "").split())[:60] or "Mon réglage"
+    os.makedirs(PRESETS, exist_ok=True)
+    keep = {k: v for k, v in (values or {}).items() if k in S.MIX_DEFAULTS or k in MASTER_DEFAULTS}
+    pid = _slug(name)
+    json.dump({"name": name, "values": keep, "app": "Moby Studio"}, open(os.path.join(PRESETS, pid + ".json"), "w", encoding="utf-8"),
+              ensure_ascii=False, indent=1)
+    return pid
+
+
+def preset_delete(pid):
+    p = os.path.join(PRESETS, _slug(pid) + ".json")
+    if os.path.isfile(p):
+        os.remove(p)
+
+
+def preset_export(pid, path):
+    shutil.copyfile(os.path.join(PRESETS, _slug(pid) + ".json"), path)
+
+
+def preset_import(path):
+    d = json.load(open(path, encoding="utf-8"))
+    if not isinstance(d, dict) or not isinstance(d.get("values"), dict):
+        raise S.ToolError("Ce fichier n'est pas un réglage du Studio.")
+    return preset_save(d.get("name") or os.path.splitext(os.path.basename(path))[0], d["values"])

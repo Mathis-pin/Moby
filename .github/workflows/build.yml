@@ -31,7 +31,8 @@ jobs:
           --add-data "${{ github.workspace }}\moby.ico;."
           --add-data "${{ github.workspace }}\ui;ui"
           --add-data "${{ github.workspace }}\moteurs;moteurs"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --collect-all sounddevice --collect-all winrt --collect-all ctranslate2
+          --add-data "${{ github.workspace }}\cibles;cibles"
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --hidden-import cibles --hidden-import studio --collect-all sounddevice --collect-all winrt --collect-all ctranslate2
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'exe compilé
         shell: pwsh
@@ -46,7 +47,8 @@ jobs:
           --add-data "${{ github.workspace }}\moby.ico;."
           --add-data "${{ github.workspace }}\ui;ui"
           --add-data "${{ github.workspace }}\moteurs;moteurs"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --collect-all sounddevice --collect-all winrt --collect-all ctranslate2
+          --add-data "${{ github.workspace }}\cibles;cibles"
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --hidden-import cibles --hidden-import studio --collect-all sounddevice --collect-all winrt --collect-all ctranslate2
           --distpath dist_dir --workpath build_dir --specpath build_dir moby.py
       - name: Installateur (Inno Setup)
         shell: pwsh
@@ -136,7 +138,8 @@ jobs:
           --add-data "$GITHUB_WORKSPACE/moby.png:."
           --add-data "$GITHUB_WORKSPACE/ui:ui"
           --add-data "$GITHUB_WORKSPACE/moteurs:moteurs"
-          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --collect-all sounddevice --collect-all ctranslate2
+          --add-data "$GITHUB_WORKSPACE/cibles:cibles"
+          --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --hidden-import cibles --hidden-import studio --collect-all sounddevice --collect-all ctranslate2
           --osx-bundle-identifier fr.volyma.moby
           --distpath dist --workpath build --specpath build moby.py
       - name: Test de l'appli compilée

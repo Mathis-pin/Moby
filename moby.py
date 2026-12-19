@@ -33,6 +33,7 @@ import coffre  # noqa: F401  (coffre-fort de fichiers chiffré)
 import obf  # noqa: F401  (protection / obfuscation de code Lua, Python, JavaScript)
 import qr as QR  # (QR codes stylés, Wi-Fi de ce PC)
 import son as SON  # (mastering, mixage)
+import studio as STU  # (Studio : mix et master réglables à l'oreille, en direct)
 import dictee as DIC  # (dictée partout)
 import voix as VX  # (voix off IA, clonage, voix → voix)
 
@@ -96,8 +97,8 @@ CATALOG = [
         ("Voix → voix", "change de voix, garde les intonations", "tool:voice_convert"),
         ("Mes voix", "créer, cloner, gérer", "voices"),
         ("Dictée partout", "tiens une touche, parle, c'est écrit", "dictation"),
-        ("Mastering", "le son de ton morceau de référence", "tool:mastering"),
-        ("Mixage auto", "voix, batterie, basse, instru", "tool:mixage"),
+        ("Studio", "mix et master : prod, voix, pistes ou morceau fini", "studio"),
+        ("Apprendre un son", "tes titres préférés → un style de mastering", "tool:cible"),
         ("Séparer voix et musique", "karaoké, sample, remix", "tool:separate"),
         ("Débruiter", "vent, souffle, ventilateur", "tool:denoise"),
         ("Transcrire", "texte et sous-titres", "tool:transcribe"),
@@ -2725,6 +2726,112 @@ def dictee_set(values):
     return dictee_state()
 
 
+# ---- Studio
+def _stu_state(s):
+    d = s.state()
+    v = d["done"]
+    d["urls"] = {k: MEDIA.url(p) + f"?v={v}" for k, p in d["files"].items() if os.path.isfile(p)} if MEDIA else {}
+    d.pop("files", None)
+    if d.get("export"):
+        for p in d["export"].get("paths", []):
+            _allow(p)
+    return d
+
+
+def studio_pick():
+    t = _tool("mixage")
+    exts = [e for a in t["accept"] for e in TL.EXT.get(a, ())]
+    return _paths_ok(t, _dialog_open(True, (f"Audio et vidéo ({_pattern(exts)})", "Tous les fichiers (*.*)")))
+
+
+def studio_pick_dir():
+    t = _tool("mixage")
+    d = _dialog_folder()
+    if not d:
+        return None
+    return _paths_ok(t, walk_files(d, keep=lambda p: TL.kind_of(p) in t["accept"], limit=200))
+
+
+def studio_open(paths, roles=None):
+    t = _tool("mixage")
+    files = _paths_ok(t, paths if isinstance(paths, list) else [])
+    if not files:
+        return {"error": "Ajoute au moins un fichier audio."}
+    if len(files) > 64:
+        return {"error": "64 pistes au plus dans le Studio."}
+    r = {}
+    if isinstance(roles, dict):
+        ok = {k for k, _ in SON.ROLES}
+        r = {p: v for p, v in roles.items() if p in files and v in ok}
+    auto = SON.mix_inspect_roles(files)
+    s = STU.open_session(files, {**auto, **r})
+    return {**_stu_state(s), "fields": STU.fields(s.kind)}
+
+
+def studio_state(sid):
+    s = STU.get(_txt(sid, 20))
+    return _stu_state(s) if s else None
+
+
+def studio_set(sid, values):
+    s = STU.get(_txt(sid, 20))
+    return s.set(values if isinstance(values, dict) else {}) if s else None
+
+
+def studio_seek(sid, start):
+    s = STU.get(_txt(sid, 20))
+    if s:
+        s.seek(float(start))
+    return True
+
+
+def studio_export(sid):
+    s = STU.get(_txt(sid, 20))
+    if s:
+        s.start_export()
+    return True
+
+
+def studio_close():
+    STU.close_all()
+    return True
+
+
+def studio_presets():
+    return STU.presets()
+
+
+def studio_preset_save(name, values):
+    return STU.preset_save(_txt(name, 80), values if isinstance(values, dict) else {})
+
+
+def studio_preset_delete(pid):
+    STU.preset_delete(_txt(pid, 60))
+    return True
+
+
+def studio_preset_export(pid):
+    d = _dialog_folder()
+    if not d:
+        return None
+    pid = _txt(pid, 60)
+    name = next((p["name"] for p in STU.presets() if p["id"] == pid), pid)
+    out = os.path.join(d, re.sub(r'[\\/:*?"<>|]+', " ", name).strip() + " (réglage Moby Studio).json")
+    STU.preset_export(pid, out)
+    _allow(out)
+    return out
+
+
+def studio_preset_import():
+    p = _dialog_open(False, ("Réglage du Studio (*.json)",))
+    if not p:
+        return None
+    try:
+        return {"id": STU.preset_import(p[0])}
+    except Exception as e:
+        return {"error": str(e) if isinstance(e, SON.ToolError) else "Ce fichier n'est pas un réglage du Studio."}
+
+
 def voice_list():
     return [{**v, "url": MEDIA.url(VX.preview_path(v["id"])) if MEDIA else ""} for v in VX.voices()]
 
@@ -2858,12 +2965,17 @@ def recipe_save(rec):
     return r
 
 
+def tool_spec(tid):
+    """Description à jour d'un outil (ex. : le menu « Style » du mastering après « Apprendre un son »)."""
+    return next((t for t in TL.public_specs() if t["id"] == tid), None)
+
+
 def recipe_delete(rid):
     TL.delete_recipe(_txt(rid, 20))
     return {"specs": TL.public_specs()}
 
 
-API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_remember, preset_list, preset_save, preset_delete, upscale_use_preset,
+API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember, convert_remember, preset_list, preset_save, preset_delete, upscale_use_preset,
        vault_status, vault_create, vault_unlock, vault_lock, vault_list, vault_get, vault_save, vault_delete, vault_change, vault_generate, vault_strength, vault_copy, vault_pick_import, vault_import,
        task_action, download_add, download_analyze, download_clear, clipboard_paste, clipboard_copy,
        open_download_dir, search, open_list, thumbs, search_download, open_web, history_list, history_action,
@@ -2878,7 +2990,9 @@ API = [boot, state, js_error, upscale_probe, file_info, tool_remember, convert_r
        reveal, screen_capture, capture_load, capture_sensitive, color_at, capture_save, rec_mics, rec_start, rec_stop,
        watch_list, watch_add, watch_remove, after_set, compare_view,
        recipe_list, recipe_save, recipe_delete, wifi_here, mix_roles, dictee_state, dictee_set, voice_list, voice_rename, voice_delete,
-       voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place]
+       voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place,
+       studio_pick, studio_pick_dir, studio_open, studio_state, studio_set, studio_seek, studio_export, studio_close,
+       studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import]
 
 
 # --------------------------------------------------------------------------
