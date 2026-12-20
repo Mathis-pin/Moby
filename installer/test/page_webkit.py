@@ -26,14 +26,22 @@ window.__calls = [];
 window.webkit = {messageHandlers: {jsBridge: {postMessage(s) {
   const m = JSON.parse(s); window.__calls.push(m.funcName);
   const v = m.funcName in window.__answers ? window.__answers[m.funcName] : null;
-  setTimeout(() => { const cb = (window.pywebview._returnValuesCallbacks[m.funcName] || {})[m.id];
-                     if (cb) cb({value: JSON.stringify(v === undefined ? null : v)}); }, 5);
+  // comme pywebview (window.evaluate_js) : la réponse revient par un eval(), soumis à la sécurité de la page sur WebKit.
+  // Si la page interdit eval, la réponse n'arrive jamais : c'était la fenêtre blanche sur Mac.
+  const json = JSON.stringify(JSON.stringify(v === undefined ? null : v));
+  if (!window.__viaEval) { setTimeout(() => { const cb = (window.pywebview._returnValuesCallbacks[m.funcName] || {})[m.id];
+                                                if (cb) cb({value: JSON.parse(json)}); }, 5); return; }
+  setTimeout(() => { try { eval('window.pywebview._returnValuesCallbacks["' + m.funcName + '"]["' + m.id + '"]({value: ' + json + '})'); }
+                     catch (e) { window.__evalBlocked = String(e); } }, 5);
 }}}};
 """ % json.dumps(answers)
 
 # les scripts de pywebview sont ajoutés en fin de page, comme scripts de la page : la sécurité de la page (CSP)
 # s'applique donc à eux comme dans la vraie fenêtre WebKit (sinon le navigateur de test l'ignorerait)
 html = read("page.html")
+# WebKit (Mac) : les réponses passent par eval comme dans la vraie fenêtre ; ailleurs (WebView2 ne bloque pas cet eval),
+# on les remet directement
+bridge = bridge.replace("window.__answers =", "window.__viaEval = %s;\nwindow.__answers =" % ("true" if engine == "webkit" or "'unsafe-eval'" in html else "false"))
 tail = "".join(f"<script>{c}</script>" for c in (bridge + api_js, "setTimeout(() => {" + finish_js + "}, 300);"))
 page_file = os.path.abspath(os.path.join(src, "page_test.html"))
 with open(page_file, "w", encoding="utf-8") as f:
@@ -50,6 +58,8 @@ with sync_playwright() as p:
     pg.wait_for_timeout(2500)
     navs = pg.eval_on_selector_all("#side .nav", "n => n.map(x => x.dataset.page || x.textContent.trim())")
     print("menu :", navs)
+    if pg.evaluate("() => window.__evalBlocked || ''"):
+        print("eval bloqué :", pg.evaluate("() => window.__evalBlocked"))
     if len(navs) < 4:
         pg.screenshot(path=os.path.join(src, "echec.png"))
         sys.exit("ÉCHEC : la page reste vide (le menu ne s'affiche pas)")

@@ -3219,6 +3219,10 @@ def build_html():
     js = js.replace("/*LOGO*/{}", logo)
     port = MEDIA.port if MEDIA else 0
     html = html.replace("media-src 'none'", f"media-src http://127.0.0.1:{port}" if port else "media-src 'none'")
+    if IS_MAC:
+        # Sur Mac, pywebview renvoie chaque réponse du moteur à la page par un eval() (window.evaluate_js) : WebKit le bloque
+        # si la page l'interdit, la page n'a alors jamais de réponse et reste blanche. Windows (WebView2) n'est pas concerné.
+        html = html.replace("script-src 'unsafe-inline'", "script-src 'unsafe-inline' 'unsafe-eval'")
     return html.replace("/*STYLE*/", css).replace("/*SCRIPT*/", js)
 
 
