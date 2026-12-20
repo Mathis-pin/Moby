@@ -138,6 +138,7 @@ jobs:
           --add-data "$GITHUB_WORKSPACE/moby.png:."
           --add-data "$GITHUB_WORKSPACE/ui:ui"
           --add-data "$GITHUB_WORKSPACE/moteurs:moteurs"
+          --collect-data certifi
           --add-data "$GITHUB_WORKSPACE/cibles:cibles"
           --collect-data trimesh --hidden-import fast_simplification --collect-submodules py7zr --hidden-import ia --hidden-import tools --hidden-import petits --hidden-import plus --hidden-import pdf_plus --hidden-import coffre --hidden-import obf --hidden-import vault --hidden-import qr --hidden-import son --hidden-import dictee --hidden-import voix --hidden-import cibles --hidden-import studio --hidden-import sounddesign --hidden-import accent --collect-all tokenizers --collect-all sounddevice --collect-all ctranslate2
           --osx-bundle-identifier fr.volyma.moby

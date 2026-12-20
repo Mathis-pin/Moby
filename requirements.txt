@@ -1,4 +1,5 @@
 pywebview>=6.2
+certifi>=2024.2
 psutil>=7.0
 pillow>=11.0
 numpy>=2.0

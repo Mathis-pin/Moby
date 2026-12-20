@@ -106,7 +106,7 @@ def _fetch(inst, url, dest, size, sha, span, label):
             break
         try:
             req = urllib.request.Request(url, headers={"User-Agent": f"{O.APP_NAME}/{O.APP_VERSION}", **({"Range": f"bytes={have}-"} if have else {})})
-            with urllib.request.urlopen(req, timeout=60, context=O.ssl.create_default_context()) as r:
+            with urllib.request.urlopen(req, timeout=60, context=O.ssl_ctx()) as r:
                 if have and r.status != 206:
                     have = 0
                 t0, d0 = time.time(), have

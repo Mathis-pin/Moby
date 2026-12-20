@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.9.8"
+APP_VERSION = "1.9.9"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -468,18 +468,39 @@ def sha256_file(path):
     return h.hexdigest().lower()
 
 
+def ssl_ctx():
+    """Contexte HTTPS. Sur Mac, le Python embarqué dans l'appli ne trouve pas les certificats du système : sans la liste
+    de certifi, tous les téléchargements (modèles, outils, mises à jour) échouaient avec CERTIFICATE_VERIFY_FAILED."""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(certifi.where())
+    except Exception:
+        pass
+    return ctx
+
+
+if IS_MAC:          # les programmes lancés par Moby (installations, moteurs IA) en profitent aussi
+    try:
+        import certifi as _certifi
+        os.environ.setdefault("SSL_CERT_FILE", _certifi.where())
+        os.environ.setdefault("REQUESTS_CA_BUNDLE", _certifi.where())
+    except Exception:
+        pass
+
+
 def http_get(url, timeout=30):
     req = urllib.request.Request(url, headers={
         "User-Agent": f"{APP_NAME}/{APP_VERSION}",
         "Accept": "application/vnd.github+json, */*",
     })
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as r:
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx()) as r:
         return r.read()
 
 
 def http_download(url, dest, progress=None, timeout=60):
     req = urllib.request.Request(url, headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-    with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as r, \
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx()) as r, \
             open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
@@ -1821,7 +1842,7 @@ class Updater:
             for name in ("ffmpeg", "ffprobe"):
                 req = urllib.request.Request(FFMPEG_MAC_URL.format(arch=arch, name=name),
                                              headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-                with urllib.request.urlopen(req, timeout=30, context=ssl.create_default_context()) as r:
+                with urllib.request.urlopen(req, timeout=30, context=ssl_ctx()) as r:
                     urls[name] = r.geturl()     # adresse finale, qui contient le numéro de version
         except Exception as e:
             if manual or not have:
