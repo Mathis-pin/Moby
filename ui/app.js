@@ -2477,7 +2477,7 @@ PAGES.studio = (root) => {
     drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); drop.click(); } });
     S.dropAdd = add;
     const dirB = btn("Ajouter un dossier entier", {cls: "sm ghost", icon: "folder"}, async () => add(await call("studio_pick_dir")));
-    const openB = btn("Ouvrir dans le Studio", {cls: "primary", icon: "wave"}, openSession);
+    const openB = btn("Ouvrir dans le Studio", {cls: "primary", icon: "wave"}, () => openSession());
     function draw() {
       list.textContent = "";
       openB.disabled = !S.files.length;
@@ -2514,14 +2514,19 @@ PAGES.studio = (root) => {
         el("p", {class: "muted small", style: "margin:0", text: "Le rôle de chaque piste est deviné d'après son nom et son son ; corrige-le si besoin."}),
         el("div", {class: "row"}, el("div", {class: "spacer"}), openB)), recCard);
   }
-  async function openSession() {
+  async function openSession(mode) {
     stopAudio();
     body.textContent = "";
     body.appendChild(el("div", {class: "card row muted", style: "gap:10px"}, el("span", {class: "spin"}), el("span", {text: "Ouverture…"})));
-    const r = await call("studio_open", S.files, S.roles, S.video || null);
+    const r = await call("studio_open", S.files, S.roles, S.video || null, mode === "mix" ? "mix" : "");
     if (!r || r.error) { toast((r && r.error) || "Le Studio n'a pas pu s'ouvrir.", true); drawPick(); return; }
     S.sid = r.id; S.fields = r.fields; S.kind = r.kind;
     drawStudio(r);
+    return r;
+  }
+  // fermer les fichiers en cours et revenir à un Studio vide
+  function clearAll() {
+    stopAudio(); call("studio_close"); S.sid = null; S.files = []; S.roles = {}; S.video = null; S.ref = null; drawPick();
   }
 
   // ---------------------------------------------------------------- 2. le Studio
@@ -2530,6 +2535,7 @@ PAGES.studio = (root) => {
     body.textContent = "";
     const prog = el("div", {class: "card col", style: "gap:10px"});
     const status = el("span", {class: "muted small"});
+    const closeB = btn("Fermer", {cls: "sm ghost", icon: "cancel", title: "Retirer ces fichiers du Studio (tes fichiers ne sont pas touchés)"}, clearAll);
     const playB = btn("", {cls: "primary iconbtn", icon: "resume", title: "Lecture (barre d'espace)"}, () => S.playing ? pause() : play());
     const abBox = el("span");
     const drawAb = () => {
@@ -2559,7 +2565,7 @@ PAGES.studio = (root) => {
       btn("", {cls: "sm iconbtn ghost", icon: "plus", title: "Zoomer (Ctrl + molette)"}, () => tl.zoom(1 / 1.6)),
       btn("Tout le morceau", {cls: "sm ghost"}, () => tl.view(0, S.dur)), fullInfo);
     const player = el("div", {class: "card col", style: "gap:10px"},
-      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, refB, pos, el("div", {class: "spacer"}), status),
+      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, refB, pos, el("div", {class: "spacer"}), status, closeB),
       tl.el, el("div", {class: "row", style: "gap:10px"}, zoomRow, el("div", {class: "spacer"}),
         el("span", {class: "muted small", text: "Clique pour écouter depuis là · glisse sur une voix pour y poser un double ou un effet · Ctrl + molette : zoom · Maj + molette : défiler"})));
     const regBox = el("div", {class: "col", style: "gap:8px"});
@@ -2576,6 +2582,21 @@ PAGES.studio = (root) => {
     const expBox = el("div", {class: "col", style: "gap:8px"});
     const detailBox = el("div");
     const otherB = btn("Autres fichiers", {cls: "sm ghost", icon: "folder"}, () => { stopAudio(); call("studio_close"); S.sid = null; drawPick(); });
+    // un morceau fini : seulement le mastering ; on peut le découper en pistes pour tout régler (voix, prod, doubles, effets)
+    const masterNote = S.kind === "master" ? el("div", {class: "card row", style: "gap:12px"},
+      el("div", {class: "grow col", style: "gap:2px"}, el("b", {text: "Un seul fichier : Moby le masterise"}),
+        el("span", {class: "muted small", text: "Pour régler la voix, la prod, et poser des doubles ou des effets, il faut les pistes. Si tu ne les as pas, Moby peut découper ce morceau en voix, batterie, basse et instruments."})),
+      btn("Découper et mixer", {cls: "primary", icon: "spark"}, async () => {
+        const r = await openSession("mix");
+        if (!r) return;
+        for (let i = 0; i < 240; i++) {           // les pistes sont chargées en fond : on attend qu'elles soient prêtes
+          const st = await call("studio_state", S.sid);
+          if (!st || st.error) return;
+          if (st.phase === "error") return;
+          if (st.tracks && st.tracks.length && (st.phase === "ready" || st.phase === "render")) { splitTrack(st.tracks[0].name); return; }
+          await new Promise((ok) => setTimeout(ok, 500));
+        }
+      })) : null;
     const zeroB = btn("Recommencer à zéro", {cls: "sm ghost", icon: "undo"}, async () => {
       if (!confirmBox("Tout recommencer à zéro ? Les réglages, les doubles et effets posés, et les découpes sont oubliés. Tes fichiers ne sont pas touchés.")) return;
       stopAudio();
@@ -2586,7 +2607,7 @@ PAGES.studio = (root) => {
       S.sid = r.id; S.fields = r.fields; S.kind = r.kind; S.extras = [];
       drawStudio(r); toast("C'est reparti de zéro.");
     });
-    body.append(prog, player, alertBox,
+    body.append(...[prog, player, alertBox, masterNote,
       regCard,
       el("div", {class: "card col", style: "gap:14px"}, el("div", {class: "row"}, el("h2", {text: "Réglages"}), el("div", {class: "spacer"}),
         el("span", {class: "muted small", text: "Tout est réglé automatiquement. Déplie un groupe pour l'ajuster ; double-clic sur un curseur pour le remettre en auto."}), autoB), fieldsBox),
@@ -2594,7 +2615,7 @@ PAGES.studio = (root) => {
       el("div", {class: "card col", style: "gap:12px"}, el("div", {class: "row"}, el("h2", {text: "Enregistrer"}), el("div", {class: "spacer"}), zeroB, otherB),
         el("p", {class: "muted small", style: "margin:0", text: "Écrit le morceau entier en WAV 24 bits à côté de tes fichiers (le mix, et le master s'il est activé). Tu peux continuer à régler et réenregistrer : rien n'est écrasé."}),
         el("div", {class: "muted small", text: "En plus du mix et du master :"}), extrasBox, el("div", {class: "row"}, saveB), expBox),
-      detailBox);
+      detailBox].filter(Boolean));
     ui = {prog, status, playB, tl, pos, fullInfo, fieldsBox, presetsBox, expBox, detailBox, saveB, regBox, trackBox, alertBox};
     S.tracksInfo = st.tracks || []; S.fx = st.fx_kinds || []; S.roleOpts = st.roles || ROLES;
     S.auto = Object.assign({_sid: S.sid}, st.auto || st.values);

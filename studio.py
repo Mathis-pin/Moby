@@ -398,6 +398,8 @@ class Session:
             names = {"drums": "Batterie", "bass": "Basse", "other": "Autres instruments", "vocals": "Voix de la prod",
                      "guitar": "Guitare", "piano": "Piano"}
             roles = {"drums": "drums", "bass": "bass", "other": "inst", "vocals": "back", "guitar": "inst", "piano": "inst"}
+            if len(self.tracks) == 1:           # un morceau fini découpé : sa voix est la voix principale
+                names["vocals"], roles["vocals"] = "Voix", "lead"
             if not all(os.path.isfile(os.path.join(d, f"{k}.wav")) for k in names):
                 os.makedirs(d, exist_ok=True)
                 mix = S.load(t["path"], 44100).T
@@ -703,14 +705,14 @@ def forget_project(pid):
         return False
 
 
-def open_session(files, roles=None, video=None):
+def open_session(files, roles=None, video=None, mode=""):
     for s in list(SESSIONS.values()):
         s.close()
     SESSIONS.clear()
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK, exist_ok=True)
     roles = roles or S.mix_inspect_roles(files)
-    kind = "master" if len(files) == 1 and roles.get(files[0]) not in ("lead", "back") else "mix"
+    kind = "master" if len(files) == 1 and roles.get(files[0]) not in ("lead", "back") and mode != "mix" else "mix"
     s = Session(kind, files, roles, video)
     SESSIONS[s.id] = s
     return s

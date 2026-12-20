@@ -2762,7 +2762,7 @@ def studio_pick_dir():
     return _paths_ok(t, walk_files(d, keep=lambda p: TL.kind_of(p) in t["accept"], limit=200))
 
 
-def studio_open(paths, roles=None, video=None):
+def studio_open(paths, roles=None, video=None, mode=""):
     t = _tool("mixage")
     files = _paths_ok(t, paths if isinstance(paths, list) else [])
     if not files:
@@ -2777,7 +2777,7 @@ def studio_open(paths, roles=None, video=None):
     v = os.path.normpath(_txt(video, 2000)) if video else None
     if v and not (_is_allowed(v) and os.path.isfile(v)):
         v = None
-    s = STU.open_session(files, {**auto, **r}, v)
+    s = STU.open_session(files, {**auto, **r}, v, "mix" if mode == "mix" else "")
     return {**_stu_state(s), "fields": STU.fields(s.kind)}
 
 
@@ -2803,11 +2803,11 @@ def studio_reset(sid):
     s = STU.get(_txt(sid, 20))
     if not s:
         return None
-    files, video = list(s.files), s.video
+    files, video, kind = list(s.files), s.video, s.kind
     pid = s.pid
     STU.close_all()
     STU.forget_project(pid)
-    return studio_open(files, None, video)
+    return studio_open(files, None, video, "mix" if kind == "mix" and len(files) == 1 else "")
 
 
 def studio_forget(pid):
