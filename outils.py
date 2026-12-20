@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.9.9"
+APP_VERSION = "1.10.0"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -941,11 +941,36 @@ def png_size(path):
     return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
 
 
+SEEDVR_SHRINK = [1.0]       # divisé par deux après chaque manque de mémoire (gardé jusqu'à la fermeture de Moby)
+
+
+class SeedOOM(RuntimeError):
+    """SeedVR2 a manqué de mémoire (carte graphique, ou mémoire partagée d'un Mac)."""
+
+
+def _ram_gb():
+    try:
+        import psutil
+        return psutil.virtual_memory().total / 2 ** 30
+    except Exception:
+        return 16.0
+
+
+def seedvr_budget():
+    """Mégapixels traités d'un seul tenant. Réglé pour une carte de 8 Go ; sur Mac, la mémoire est partagée avec le
+    système et le modèle : le budget suit la mémoire de l'ordinateur (16 Go : petits groupes, 64 Go : comme un PC)."""
+    b = SEEDVR_TUNE["budget"]
+    if IS_MAC:
+        b = min(b, max(3.0, (_ram_gb() - 14) * 2))
+    return b * SEEDVR_SHRINK[0]
+
+
 def seedvr_group(mp):
     """Nombre d'images que SeedVR2 traite d'un seul tenant (4n+1), selon la taille de sortie en mégapixels.
-    Plus le groupe est grand, plus le rendu est propre et stable ; la limite vient de la carte graphique."""
-    n = int(SEEDVR_TUNE["budget"] / max(0.05, mp))
-    return max(5, min(49, (n - 1) // 4 * 4 + 1))
+    Plus le groupe est grand, plus le rendu est propre et stable ; la limite vient de la mémoire."""
+    n = int(seedvr_budget() / max(0.05, mp))
+    lo = 1 if IS_MAC or SEEDVR_SHRINK[0] < 1 else 5
+    return max(lo, min(49, (n - 1) // 4 * 4 + 1))
 
 
 def seedvr_prompt(source, factor, is_video):
@@ -1152,6 +1177,11 @@ class ComfyServer:
                 for item in st.get("messages", []):
                     if item and item[0] == "execution_error":
                         msg = f"{item[1].get('node_type')} : {item[1].get('exception_message')}"
+                if "out of memory" in msg.lower() or "outofmemory" in msg.lower().replace(" ", ""):
+                    SEEDVR_SHRINK[0] = max(0.02, SEEDVR_SHRINK[0] / 2)     # le prochain essai prend des groupes plus petits
+                    raise SeedOOM("SeedVR2 : pas assez de mémoire" + (" sur ce Mac" if IS_MAC else " sur la carte graphique")
+                                  + ". Relance : Moby prend maintenant des groupes d'images plus petits. Si ça recommence, "
+                                  "choisis un agrandissement plus petit (×2 au lieu de ×3) et ferme les autres applis.")
                 raise RuntimeError("SeedVR2 : " + (msg or "calcul interrompu").strip()[:300])
             if time.time() - t0 > timeout:
                 self.cancel_all()
@@ -3197,6 +3227,27 @@ class Upscaler:
             threading.Thread(target=srv.stop, daemon=True).start()
 
     def _seedvr(self, src, dst, factor, tick=None):
+        """Comme _seedvr_once ; si la mémoire manque, on recommence avec des groupes d'images plus petits (le moteur
+        est relancé pour repartir d'une mémoire vide), jusqu'à une image à la fois."""
+        for attempt in range(6):
+            try:
+                return self._seedvr_once(src, dst, factor, tick)
+            except SeedOOM:
+                names = [n for n in os.listdir(src) if n.lower().endswith(".png")]
+                w, h = png_size(os.path.join(src, sorted(names)[0])) if names else (1, 1)
+                mp = max(0.05, w * h * factor * factor / 1e6)
+                if attempt == 5 or (seedvr_group(mp) <= 1 and SEEDVR_SHRINK[0] < 0.03):
+                    raise RuntimeError(f"Pas assez de mémoire sur cet ordinateur pour agrandir en {round(w * factor)}×"
+                                       f"{round(h * factor)} avec SeedVR2. Choisis ×2 au lieu de ×3 (ou ×4), "
+                                       "et ferme les autres applis.")
+                log_error(f"SeedVR2 : manque de mémoire, nouvel essai par groupes de {seedvr_group(mp)} image(s)")
+                srv, self.comfy = self.comfy, None
+                if srv:
+                    srv.stop()
+                self.status = f"Mémoire pleine : nouvel essai par groupes de {seedvr_group(mp)} image(s)…"
+        return True
+
+    def _seedvr_once(self, src, dst, factor, tick=None):
         """SeedVR2 sur les PNG (numérotés à la suite) du dossier src → PNG de mêmes noms dans dst, à la taille
         finale. Les images passent par groupes traités d'un seul tenant (c'est ce qui donne un rendu propre
         et stable) ; deux groupes voisins se recouvrent de quelques images, fondues entre elles.
@@ -3214,7 +3265,7 @@ class Upscaler:
         w, h = png_size(os.path.join(src, names[0]))
         mp = max(0.05, w * h * factor * factor / 1e6)
         size, total = seedvr_group(mp), len(names)
-        ov = 4 if size >= 13 else 1
+        ov = 4 if size >= 13 else 1 if size > 1 else 0      # une image à la fois : pas de recouvrement (sinon on n'avance plus)
         m = re.match(r"^(.*?)(\d+)(\.png)$", names[0], re.I)
         pattern, first = f"{m.group(1)}%0{len(m.group(2))}d{m.group(3)}", int(m.group(2))
         plan, start, end = [], 0, 0           # (début, fin, images déjà définitives avant ce groupe)
@@ -3222,7 +3273,7 @@ class Upscaler:
             if end:                     # groupe suivant : recouvre la fin du précédent
                 start = end - ov
                 if total - end < 5:     # fin de vidéo : un groupe court, mais avec assez d'images voisines
-                    start = max(0, total - min(size, 17))
+                    start = min(start, max(0, total - min(size, 17)))     # jamais au-delà : aucune image sautée
             stop = min(total, start + size)
             plan.append((start, stop, end))
             end = stop
