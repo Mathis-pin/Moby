@@ -10,10 +10,37 @@
 <body>
 <div id="app">
   <nav id="side" aria-label="Navigation"></nav>
-  <main id="main"><div id="page"></div></main>
+  <main id="main"><div id="boot" style="margin:48px;color:#6b6880;font:15px system-ui,sans-serif">Démarrage de Moby…</div><div id="page"></div></main>
 </div>
 <div id="overlay" hidden></div>
 <div id="toasts" aria-live="polite"></div>
+<script>
+/* Garde-fou en JavaScript très simple (compris par tous les Safari) : si la page ne démarre pas — par exemple un Mac
+   trop ancien qui ne comprend pas une ligne du script principal — on affiche pourquoi au lieu d'une fenêtre blanche,
+   et l'erreur part dans erreurs.log. */
+(function () {
+  var errs = [];
+  window.addEventListener("error", function (e) { errs.push((e.message || "erreur") + (e.lineno ? " (ligne " + e.lineno + ")" : "")); });
+  function report(msg) {
+    try {
+      var pw = window.pywebview;
+      if (pw && pw.api && typeof pw.api.js_error === "function") { pw.api.js_error(msg); return; }
+      if (pw && typeof pw._jsApiCallback === "function") pw._jsApiCallback("js_error", [msg], String(Math.random()).slice(2));
+    } catch (x) { /* rien */ }
+  }
+  setTimeout(function () {
+    var side = document.getElementById("side");
+    if (side && side.children.length) return;
+    var msg = "Démarrage impossible. " + (errs.length ? errs.join(" | ") : "Le moteur de l'appli ne répond pas.") + " — " + navigator.userAgent;
+    report(msg);
+    var b = document.getElementById("boot");
+    if (b) b.innerHTML = "<h2 style='color:#1d1b2e'>Moby n'a pas pu démarrer</h2><p>" + (/Mac OS X/.test(navigator.userAgent) ? "Mets ton Mac à jour (Réglages Système → Général → Mise à jour de logiciels), puis relance Moby. " : "Ferme et relance Moby. ")
+      + "Si ça recommence, envoie ce message :</p><pre style='white-space:pre-wrap;font-size:12px;background:#fff;padding:12px;border-radius:8px'></pre>";
+    var pre = b && b.getElementsByTagName("pre")[0];
+    if (pre) pre.textContent = msg;
+  }, 15000);
+})();
+</script>
 <script>/*SCRIPT*/</script>
 </body>
 </html>

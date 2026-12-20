@@ -3579,6 +3579,7 @@ function bridge(waited) {
 
 function fatal(e) {
   const msg = (e && (e.message || e)) + "";
+  const bootMsg = document.getElementById("boot"); if (bootMsg) bootMsg.remove();
   try { if (API && API.js_error) API.js_error(msg + "\n" + ((e && e.stack) || "")); } catch (_) { /* rien */ }
   const page = document.getElementById("page");
   if (page && !page.children.length) {
@@ -3596,6 +3597,7 @@ async function start() {
   const st = await API.state();
   ST = st; LAST_DROP = st.drop.seq;
   renderSide();
+  const bootMsg = document.getElementById("boot"); if (bootMsg) bootMsg.remove();
   go("home");
   setInterval(poll, 700);
   // glisser-déposer : on montre tout de suite que les fichiers sont pris (le chemin arrive par le moteur juste après)
