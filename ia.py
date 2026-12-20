@@ -35,6 +35,8 @@ HAS_NVIDIA = bool(shutil.which("nvidia-smi")) if IS_WIN else False
 # --------------------------------------------------------------------------
 WHISPER_REL = "https://github.com/ggml-org/whisper.cpp/releases/download/b5454/"
 NLLB = "https://huggingface.co/JustFrederik/nllb-200-distilled-"
+SA3 = "https://huggingface.co/moonbox-dev/stable-audio-3-small-sfx-ONNX/resolve/main/fp16/"
+CLIP = "https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/"
 NLLB_FILES = ["model.bin", "config.json", "shared_vocabulary.txt", "sentencepiece.bpe.model"]
 ASSETS = {
     "whisper": {"label": "Moteur de transcription (whisper.cpp)", "size": 290 if HAS_NVIDIA else 3 if IS_MAC else 22,
@@ -79,6 +81,16 @@ ASSETS = {
     "demucs6": {"label": "HT-Demucs 6 pistes (découper une prod)", "size": 258, "group": "Audio",
                 "desc": "Découpe une prod en batterie, basse, guitare, piano, autres instruments et voix, pour les mixer séparément.",
                 "files": [("https://huggingface.co/adowu/htdemucs-6s-onnx/resolve/main/htdemucs_6s.onnx", "htdemucs_6s.onnx")]},
+    "sfx3": {"label": "Stable Audio 3 SFX (sound design)", "size": 1630, "group": "Audio",
+             "desc": "Invente des ambiances et des bruitages réalistes pour tes vidéos, sur ton ordinateur. Powered by Stability AI "
+                     "(licence Stability AI Community : libre pour un usage perso et pour les entreprises de moins d'un million de dollars "
+                     "de chiffre d'affaires par an).",
+             "files": [(SA3 + n, n) for n in ("config.json", "tokenizer.json", "text_encoder.onnx", "decoder.onnx", "dit.onnx")],
+             "check": "dit.onnx"},
+    "clip": {"label": "CLIP (comprendre une image)", "size": 150, "group": "Vidéo",
+             "desc": "Reconnaît ce qu'il y a dans une image (lieu, objets, actions) : sert au sound design des vidéos.",
+             "files": [(CLIP + "onnx/vision_model_quantized.onnx", "clip_v.onnx"), (CLIP + "onnx/text_model_quantized.onnx", "clip_t.onnx"),
+                       (CLIP + "tokenizer.json", "clip_tok.json")]},
     "rnnoise": {"label": "RNNoise (débruitage de la voix)", "size": 1, "group": "Audio",
                 "desc": "Retire le souffle, le vent et les bruits de fond derrière une voix.",
                 "files": [("https://raw.githubusercontent.com/GregorR/rnnoise-models/master/somnolent-hogwash-2018-09-01/sh.rnnn", "sh.rnnn")]},

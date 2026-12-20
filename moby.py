@@ -34,6 +34,7 @@ import obf  # noqa: F401  (protection / obfuscation de code Lua, Python, JavaScr
 import qr as QR  # (QR codes stylés, Wi-Fi de ce PC)
 import son as SON  # (mastering, mixage)
 import studio as STU  # (Studio : mix et master réglables à l'oreille, en direct)
+import sounddesign as SD  # (sound design d'une vidéo par l'IA)
 import dictee as DIC  # (dictée partout)
 import voix as VX  # (voix off IA, clonage, voix → voix)
 
@@ -98,6 +99,7 @@ CATALOG = [
         ("Mes voix", "créer, cloner, gérer", "voices"),
         ("Dictée partout", "tiens une touche, parle, c'est écrit", "dictation"),
         ("Studio", "mix et master : prod, voix, pistes ou morceau fini", "studio"),
+        ("Sound design IA", "ambiances, bruitages, impacts pour une vidéo", "sounddesign"),
         ("Apprendre un son", "tes titres préférés → un style de mastering", "tool:cible"),
         ("Séparer voix et musique", "karaoké, sample, remix", "tool:separate"),
         ("Débruiter", "vent, souffle, ventilateur", "tool:denoise"),
@@ -2752,7 +2754,7 @@ def studio_pick_dir():
     return _paths_ok(t, walk_files(d, keep=lambda p: TL.kind_of(p) in t["accept"], limit=200))
 
 
-def studio_open(paths, roles=None):
+def studio_open(paths, roles=None, video=None):
     t = _tool("mixage")
     files = _paths_ok(t, paths if isinstance(paths, list) else [])
     if not files:
@@ -2764,7 +2766,10 @@ def studio_open(paths, roles=None):
         ok = {k for k, _ in SON.ROLES}
         r = {p: v for p, v in roles.items() if p in files and v in ok}
     auto = SON.mix_inspect_roles(files)
-    s = STU.open_session(files, {**auto, **r})
+    v = os.path.normpath(_txt(video, 2000)) if video else None
+    if v and not (_is_allowed(v) and os.path.isfile(v)):
+        v = None
+    s = STU.open_session(files, {**auto, **r}, v)
     return {**_stu_state(s), "fields": STU.fields(s.kind)}
 
 
@@ -2808,6 +2813,109 @@ def studio_export(sid, extras=None):
 
 def studio_close():
     STU.close_all()
+    return True
+
+
+# ---- sound design d'une vidéo
+SD_MODELS = ("clip", "sfx3")
+
+
+def _sd_state(s):
+    d = s.state()
+    if MEDIA:
+        d["video_url"] = MEDIA.url(s.video)
+        if s.result:
+            d["preview_url"] = MEDIA.url(s.result["preview"]) + f"?v={s.gen}"
+    for p in d.get("saved") or []:
+        _allow(p)
+    return d
+
+
+def sd_models():
+    return [{"key": k, "label": IA.ASSETS[k]["label"], "size": IA.ASSETS[k]["size"], "ok": IA.asset_ok(k)} for k in SD_MODELS]
+
+
+def sd_pick():
+    p = _dialog_open(False, (f"Vidéos ({_pattern(VIDEO_EXT)})", "Tous les fichiers (*.*)"))
+    return p[0] if p else None
+
+
+def sd_open(path):
+    p = os.path.normpath(_txt(path, 2000))
+    if not _is_allowed(p) or not os.path.isfile(p):
+        return {"error": "Vidéo introuvable."}
+    if os.path.splitext(p)[1].lower() not in VIDEO_EXT:
+        return {"error": "Choisis une vidéo."}
+    if not IA.asset_ok("clip"):
+        return {"need": [m for m in sd_models() if not m["ok"]]}
+    return _sd_state(SD.open_session(p))
+
+
+def sd_state(sid):
+    s = SD.get(_txt(sid, 20))
+    return _sd_state(s) if s else None
+
+
+def sd_set(sid, plan):
+    s = SD.get(_txt(sid, 20))
+    if s:
+        s.set_plan(plan)
+        return _sd_state(s)
+    return None
+
+
+def sd_start(sid):
+    s = SD.get(_txt(sid, 20))
+    if not s:
+        return None
+    if not IA.asset_ok("sfx3"):
+        return {"need": [m for m in sd_models() if not m["ok"]]}
+    s.start()
+    return _sd_state(s)
+
+
+def sd_stop(sid):
+    s = SD.get(_txt(sid, 20))
+    if s:
+        s.stop()
+    return True
+
+
+def sd_save(sid, video=True, stems=True):
+    s = SD.get(_txt(sid, 20))
+    if not s:
+        return None
+    try:
+        r = s.save(bool(video), bool(stems))
+    except Exception as e:
+        log_error(f"Sound design, enregistrement : {e}")
+        return {"error": str(e) if isinstance(e, SON.ToolError) else "Enregistrement impossible."}
+    for p in r["paths"]:
+        _allow(p)
+    return {"paths": r["paths"]}
+
+
+def sd_studio(sid):
+    s = SD.get(_txt(sid, 20))
+    if not s:
+        return None
+    try:
+        items = s.studio_files()
+    except Exception as e:
+        log_error(f"Sound design, Studio : {e}")
+        return {"error": str(e) if isinstance(e, SON.ToolError) else "Les pistes n'ont pas pu être enregistrées."}
+    for p, _ in items:
+        _allow(p)
+    _allow(s.video)
+    return {"files": [p for p, _ in items], "roles": {p: r for p, r in items}, "video": s.video}
+
+
+def sd_vocab():
+    return SD.vocabulary()
+
+
+def sd_close():
+    SD.close_all()
     return True
 
 
@@ -3014,7 +3122,8 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        recipe_list, recipe_save, recipe_delete, wifi_here, mix_roles, dictee_state, dictee_set, voice_list, voice_rename, voice_delete,
        voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place,
        studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_split, studio_recent, studio_set, studio_seek, studio_export, studio_close,
-       studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import]
+       studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import,
+       sd_models, sd_pick, sd_open, sd_state, sd_set, sd_start, sd_stop, sd_save, sd_studio, sd_vocab, sd_close]
 
 
 # --------------------------------------------------------------------------

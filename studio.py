@@ -133,9 +133,10 @@ def defaults(kind, sound="auto"):
 # Session
 # --------------------------------------------------------------------------
 class Session:
-    def __init__(self, kind, files, roles):
+    def __init__(self, kind, files, roles, video=None):
         self.id = uuid.uuid4().hex[:10]
         self.kind, self.files, self.roles = kind, files, roles
+        self.video = video                                  # sound design : la vidéo qui reçoit le son à l'export
         self.dir = os.path.join(WORK, self.id)
         os.makedirs(self.dir, exist_ok=True)
         self.lock = threading.Lock()
@@ -154,6 +155,8 @@ class Session:
             if self.project.get("kind") == kind:
                 self.P.update({k: v for k, v in self.project.get("values", {}).items() if k in self.P})
                 self.splits = list(self.project.get("splits", []))
+                if not self.video and os.path.isfile(self.project.get("video") or ""):
+                    self.video = self.project["video"]
             else:
                 self.project = None
         except Exception:
@@ -472,7 +475,7 @@ class Session:
             os.makedirs(PROJECTS, exist_ok=True)
             name = os.path.basename(os.path.dirname(self.files[0])) if len(self.files) > 1 else os.path.splitext(os.path.basename(self.files[0]))[0]
             json.dump({"name": name, "kind": self.kind, "files": self.files, "roles": self.roles, "values": self.P,
-                       "splits": self.splits, "saved": time.time()},
+                       "splits": self.splits, "video": self.video, "saved": time.time()},
                       open(os.path.join(PROJECTS, self.pid + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
         except Exception as e:
             O.log_error(f"Studio, projet : {e}")
@@ -499,6 +502,7 @@ class Session:
                 "fx_kinds": S.FX_KINDS, "roles": S.ROLES, "split": self.splitting,
                 "tonality": (f"{S.NOTE_NAMES[self.prep['tonality'][0]]} {'majeur' if self.prep['tonality'][1] else 'mineur'}"
                              if self.prep and self.prep.get("tonality") else ""), "resumed": bool(self.project), "auto": self.auto,
+                "video": os.path.basename(self.video) if self.video else "",
                 "render_error": self.render_error}
 
     def start_export(self, extras=None):
@@ -515,6 +519,9 @@ class Session:
             src = self.files[0]
             d = os.path.dirname(src)
             base = os.path.basename(d) if len(self.files) > 1 else os.path.splitext(os.path.basename(src))[0]
+            if self.video:                                   # sound design : à côté de la vidéo, à son nom
+                d = os.path.dirname(self.video)
+                base = os.path.splitext(os.path.basename(self.video))[0] + " - sound design"
             jobs = [("", None, P["m_on"], None)]
             if "stream" in extras and P["m_on"]:
                 jobs.append((" - streaming (-14)", None, True, -14.0))
@@ -565,8 +572,17 @@ class Session:
                     pz = _free(os.path.join(d, f"{base} - master Studio{suffix}.wav"))
                     S.save(pz, z, SR, S.ENC["wav24"][1])
                     e["paths"].append(pz)
+                    if k == 0 and self.video:
+                        part(99, "Son posé sur la vidéo…")
+                        pv = _free(os.path.join(d, f"{base} Studio.mp4"))
+                        SD_mux(self.video, pz, pv)
+                        e["paths"].append(pv)
                     if k == 0:
                         e["master"] = {"lufs": round(info["out"]["I"], 1), "tp": round(float(info.get("codec_tp") or 0), 1)}
+                elif k == 0 and self.video and self.kind == "mix":
+                    pv = _free(os.path.join(d, f"{base} Studio.mp4"))
+                    SD_mux(self.video, pm, pv)
+                    e["paths"].append(pv)
                 elif k > 0:
                     pz = _free(os.path.join(d, f"{base}{suffix}.wav"))
                     S.save(pz, y, SR, S.ENC["wav24"][1])
@@ -580,6 +596,11 @@ class Session:
         self.alive = False
         self.want.set()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def SD_mux(video, wav, out):
+    import sounddesign
+    sounddesign._mux(video, wav, out)
 
 
 def _at(x, lufs):
@@ -630,13 +651,14 @@ def recent_projects(limit=12):
                 d = json.load(open(os.path.join(PROJECTS, f), encoding="utf-8"))
                 if all(os.path.isfile(p) for p in d.get("files", [])):
                     out.append({"id": f[:-5], "name": d.get("name", ""), "files": d["files"], "roles": d.get("roles", {}),
-                                "saved": d.get("saved", 0), "n": len(d["files"])})
+                                "saved": d.get("saved", 0), "n": len(d["files"]),
+                                "video": d.get("video") if os.path.isfile(d.get("video") or "") else None})
             except Exception:
                 pass
     return sorted(out, key=lambda p: -p["saved"])[:limit]
 
 
-def open_session(files, roles=None):
+def open_session(files, roles=None, video=None):
     for s in list(SESSIONS.values()):
         s.close()
     SESSIONS.clear()
@@ -644,7 +666,7 @@ def open_session(files, roles=None):
     os.makedirs(WORK, exist_ok=True)
     roles = roles or S.mix_inspect_roles(files)
     kind = "master" if len(files) == 1 and roles.get(files[0]) not in ("lead", "back") else "mix"
-    s = Session(kind, files, roles)
+    s = Session(kind, files, roles, video)
     SESSIONS[s.id] = s
     return s
 

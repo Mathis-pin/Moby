@@ -2449,11 +2449,12 @@ PAGES.studio = (root) => {
       recent.appendChild(el("h2", {text: "Reprendre un projet"}));
       for (const p of list) recent.appendChild(el("div", {class: "track"}, el("div", null, el("b", {text: p.name}),
         el("div", {class: "muted small", text: `${p.n} fichier${p.n > 1 ? "s" : ""} · ${new Date(p.saved * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"})}`})),
-        btn("Rouvrir", {cls: "sm"}, () => { S.files = p.files.slice(); S.roles = Object.assign({}, p.roles); openSession(); })));
+        btn("Rouvrir", {cls: "sm"}, () => { S.files = p.files.slice(); S.roles = Object.assign({}, p.roles); S.video = p.video || null; openSession(); })));
     });
     body.append(el("div", {class: "col", style: "gap:8px"}, drop, el("div", {class: "row"}, dirB, el("span", {class: "muted small", text: "sous-dossiers compris"}))),
       el("div", {class: "card col", style: "gap:10px"}, el("div", {class: "row"}, el("h2", {text: "Pistes"}), el("div", {class: "spacer"}),
-        btn("Vider", {cls: "sm", icon: "trash"}, () => { S.files = []; S.roles = {}; draw(); })), list,
+        btn("Vider", {cls: "sm", icon: "trash"}, () => { S.files = []; S.roles = {}; S.video = null; draw(); })), list,
+        S.video ? el("p", {class: "muted small", style: "margin:0", text: `Sound design : à l'enregistrement, le son final est aussi posé sur « ${S.video.split(/[\\/]/).pop()} ».`}) : null,
         el("p", {class: "muted small", style: "margin:0", text: "Le rôle de chaque piste est deviné d'après son nom et son son ; corrige-le si besoin."}),
         el("div", {class: "row"}, el("div", {class: "spacer"}), openB)), recCard);
   }
@@ -2461,7 +2462,7 @@ PAGES.studio = (root) => {
     stopAudio();
     body.textContent = "";
     body.appendChild(el("div", {class: "card row muted", style: "gap:10px"}, el("span", {class: "spin"}), el("span", {text: "Ouverture…"})));
-    const r = await call("studio_open", S.files, S.roles);
+    const r = await call("studio_open", S.files, S.roles, S.video || null);
     if (!r || r.error) { toast((r && r.error) || "Le Studio n'a pas pu s'ouvrir.", true); drawPick(); return; }
     S.sid = r.id; S.fields = r.fields; S.kind = r.kind;
     drawStudio(r);
@@ -2892,6 +2893,226 @@ PAGES.studio = (root) => {
   return {
     leave() { alive = false; clearInterval(poll); pause(); document.removeEventListener("keydown", key); if (S.tlUp) window.removeEventListener("mouseup", S.tlUp); if (S.tlMove) window.removeEventListener("mousemove", S.tlMove); },
     drop(paths) { if (!S.sid && S.dropAdd) S.dropAdd(paths); },
+  };
+};
+
+PAGES.sounddesign = (root) => {
+  const S = SAVED.sounddesign || (SAVED.sounddesign = {sid: null, video: null});
+  root.appendChild(pageHead("audio", "Sound design IA", "L'IA regarde ta vidéo et invente les ambiances, bruitages, transitions et basses qui collent à l'image. Tout se passe sur ton ordinateur.",
+    "spark", btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio"))));
+  const body = el("div", {class: "col", style: "gap:18px"});
+  root.appendChild(body);
+  let alive = true, poll = null, st = null, plan = null, vocab = null, ui = {}, sendT = null, shownPhase = "", modelWait = null;
+  const KIND = {amb: "Ambiance", fx: "Bruitage"};
+
+  // ---------------------------------------------------------------- modèles à installer
+  function modelsCard(models, after) {
+    const missing = models.filter((m) => !m.ok);
+    if (!missing.length) return null;
+    const total = missing.reduce((a, m) => a + m.size, 0);
+    const info = el("span", {class: "muted small", text: ""});
+    const b = btn(`Installer (${total >= 1000 ? (total / 1000).toFixed(1).replace(".", ",") + " Go" : total + " Mo"})`, {cls: "primary sm", icon: "download"}, async () => {
+      b.disabled = true;
+      await call("ia_install", missing.map((m) => m.key));
+      info.textContent = "Téléchargement… tu peux faire autre chose, ça continue en fond.";
+      clearInterval(modelWait);
+      modelWait = setInterval(async () => {
+        const all = await call("ia_state"); if (!all) return;
+        const left = missing.filter((m) => !(all.find((x) => x.key === m.key) || {}).installed);
+        if (!left.length) { clearInterval(modelWait); toast("Modèles installés."); if (alive && after) after(); }
+      }, 2000);
+    });
+    return el("div", {class: "card col", style: "gap:8px"}, el("h2", {text: "À installer une seule fois"}),
+      ...missing.map((m) => el("div", {class: "row", style: "gap:8px"}, icon("download", 15), el("span", {text: `${m.label} · ${m.size >= 1000 ? (m.size / 1000).toFixed(1).replace(".", ",") + " Go" : m.size + " Mo"}`}))),
+      el("p", {class: "muted small", style: "margin:0", text: "La reconnaissance d'image (CLIP) sert à l'analyse, Stable Audio 3 SFX invente les sons. Ils restent sur ton ordinateur."}),
+      el("div", {class: "row"}, b, info));
+  }
+
+  // ---------------------------------------------------------------- 1. choisir la vidéo
+  async function drawPick() {
+    body.textContent = "";
+    const bigI = el("div", {class: "big"}); bigI.appendChild(icon("plus", 28));
+    const drop = el("div", {class: "drop", tabindex: "0"}, bigI, el("div", null, el("h2", {text: "Glisse une vidéo"}),
+      el("p", {class: "muted", style: "margin:4px 0 0", text: "Un clip, un court-métrage, une pub, un reel : Moby repère les plans, ce qu'il y a à l'image, et propose les sons."})));
+    drop.addEventListener("click", async () => { const p = await call("sd_pick"); if (p) open(p); });
+    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); drop.click(); } });
+    body.appendChild(drop);
+    const models = await call("sd_models");
+    const mc = models && modelsCard(models, drawPick);
+    if (mc) body.appendChild(mc);
+    body.appendChild(el("div", {class: "card col", style: "gap:6px"}, el("h2", {text: "Comment ça marche"}),
+      el("p", {class: "muted", style: "margin:0", text: "1. Moby analyse la vidéo : coupes, mouvements, lieux et objets. 2. Tu vois chaque plan avec les sons proposés : garde, retire, ajoute. 3. L'IA crée chaque son, Moby les cale sur l'image, ajoute des whooshs sur les coupes, des impacts et des basses propres. 4. Tu écoutes, tu enregistres, ou tu règles tout piste par piste dans le Studio."})));
+  }
+  async function open(path) {
+    S.video = path;
+    body.textContent = "";
+    body.appendChild(el("div", {class: "card row muted", style: "gap:10px"}, el("span", {class: "spin"}), el("span", {text: "Ouverture…"})));
+    const r = await call("sd_open", path);
+    if (!r || r.error) { toast((r && r.error) || "Impossible d'ouvrir cette vidéo.", true); drawPick(); return; }
+    if (r.need) { body.textContent = ""; body.appendChild(modelsCard(r.need, () => open(path))); return; }
+    S.sid = r.id; shownPhase = ""; start(r);
+  }
+
+  // ---------------------------------------------------------------- 2. suivi de la session
+  function start(r) { show(r); clearInterval(poll); poll = setInterval(tick, 700); }
+  async function tick() {
+    if (!alive || !S.sid) return;
+    const r = await call("sd_state", S.sid);
+    if (!r) { clearInterval(poll); S.sid = null; drawPick(); return; }
+    show(r);
+  }
+  function show(r) {
+    st = r;
+    if (r.phase === "error") { clearInterval(poll); body.textContent = ""; body.appendChild(el("div", {class: "card col", style: "gap:10px"}, el("b", {text: r.error}),
+      el("div", null, btn("Choisir une autre vidéo", {cls: "sm"}, () => { S.sid = null; drawPick(); })))); return; }
+    if (r.phase === "analyse") {
+      if (shownPhase !== "analyse") { shownPhase = "analyse"; body.textContent = ""; ui.an = el("div", {class: "card col", style: "gap:10px"}); body.appendChild(ui.an); }
+      ui.an.textContent = "";
+      ui.an.append(el("div", {class: "row", style: "gap:10px"}, el("span", {class: "spin"}), el("b", {text: r.text || "Analyse…"})), el("div", {class: "bar"}, el("i", {style: `width:${r.pct}%`})),
+        el("span", {class: "muted small", text: r.name}));
+      return;
+    }
+    if (!plan || shownPhase === "analyse" || shownPhase === "") { plan = JSON.parse(JSON.stringify(r.plan)); drawPlan(); }
+    shownPhase = r.phase;
+    updateRun();
+  }
+
+  // ---------------------------------------------------------------- 3. le plan modifiable
+  function send() { clearTimeout(sendT); sendT = setTimeout(() => call("sd_set", S.sid, plan).then((r) => r && (st = r) && updateRun()), 250); }
+  function drawPlan() {
+    body.textContent = "";
+    ui = {};
+    // lecteur : la vidéo d'origine, puis l'aperçu avec le nouveau son
+    ui.vid = el("video", {controls: "", preload: "metadata", style: "width:100%;max-height:52vh;border-radius:14px;background:#000"});
+    ui.vid.src = st.preview_url || st.video_url;
+    ui.which = seg([["new", "Nouveau son"], ["orig", "Son d'origine"]], st.preview_url ? "new" : "orig", (v) => swapVideo(v));
+    ui.which.classList.add("sm");
+    ui.res = el("div", {class: "col", style: "gap:10px"});
+    body.appendChild(el("div", {class: "card col", style: "gap:10px"}, el("div", {class: "row"}, el("h2", {text: st.name}), el("div", {class: "spacer"}), ui.which,
+      btn("Autre vidéo", {cls: "sm ghost", icon: "folder"}, async () => { await call("sd_close"); S.sid = null; plan = null; clearInterval(poll); drawPick(); })), ui.vid, ui.res));
+    // options générales
+    const o = plan.options;
+    const opt = (k, label) => toggle(label, o[k], (v) => { o[k] = v; send(); });
+    const amt = rangeField({label: "Présence des sons", min: 0, max: 100, step: 5}, Math.round(o.amount * 100), (v) => { o.amount = v / 100; send(); });
+    body.appendChild(el("div", {class: "card col", style: "gap:12px"}, el("h2", {text: "Pour toute la vidéo"}),
+      el("div", {class: "row", style: "gap:18px;flex-wrap:wrap"}, plan.has_audio ? opt("keep_orig", "Garder le son d'origine") : null,
+        opt("transitions", "Whooshs sur les coupes"), opt("impacts", "Impacts sur les grosses coupes"), opt("sub", "Basses (sub) sous les impacts"), opt("drone", "Nappe grave de fond (ciné)")),
+      amt, el("p", {class: "muted small", style: "margin:0", text: `${plan.cuts.length} coupe${plan.cuts.length > 1 ? "s" : ""} repérée${plan.cuts.length > 1 ? "s" : ""}. Les bruitages se calent sur les mouvements forts de chaque plan.`})));
+    // les plans
+    const list = el("div", {class: "col", style: "gap:10px"});
+    plan.scenes.forEach((sc, k) => list.appendChild(sceneCard(sc, k)));
+    body.appendChild(el("div", {class: "card col", style: "gap:12px"}, el("div", {class: "row"}, el("h2", {text: "Plan par plan"}), el("div", {class: "spacer"}),
+      el("span", {class: "muted small", text: "Clique un son pour l'activer ou l'enlever"})), list));
+    // lancer
+    ui.go = btn("Créer le son", {cls: "primary", icon: "spark"}, async () => {
+      clearTimeout(sendT); await call("sd_set", S.sid, plan);
+      const r = await call("sd_start", S.sid);
+      if (r && r.need) { body.prepend(modelsCard(r.need, () => ui.go.click())); return; }
+      if (r) show(r);
+    });
+    ui.stop = btn("Arrêter", {cls: "sm ghost", icon: "cancel"}, () => call("sd_stop", S.sid));
+    ui.prog = el("div", {class: "col", style: "gap:8px;flex:1"});
+    body.appendChild(el("div", {class: "card col", style: "gap:10px"}, el("div", {class: "row", style: "gap:12px"}, ui.prog, ui.stop, ui.go),
+      el("span", {class: "muted small", text: st.credit})));
+    updateRun();
+  }
+  function swapVideo(v) {
+    if (!ui.vid) return;
+    const t = ui.vid.currentTime, playing = !ui.vid.paused;
+    ui.vid.src = v === "new" && st.preview_url ? st.preview_url : st.video_url;
+    ui.vid.addEventListener("loadedmetadata", () => { ui.vid.currentTime = t; if (playing) ui.vid.play().catch(() => {}); }, {once: true});
+  }
+  function sceneCard(sc, k) {
+    const chips = el("div", {class: "row", style: "gap:6px;flex-wrap:wrap"});
+    const drawChips = () => {
+      chips.textContent = "";
+      for (const it of sc.sounds) {
+        const c = el("button", {type: "button", class: "sdchip" + (it.on ? " on" : "") + (it.kind === "amb" ? " amb" : ""), title: `${KIND[it.kind]} · ${it.prompt}`},
+          el("span", {class: "k", text: it.kind === "amb" ? "Amb." : "Bruit."}), el("span", {text: it.label}));
+        c.addEventListener("click", () => { it.on = !it.on; drawChips(); send(); });
+        chips.appendChild(c);
+        if (it.on && st.result) chips.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "retry", title: "Une autre version de ce son (au prochain « Créer le son »)"}, () => { it.seed = (it.seed || 1) + 7; send(); toast(`« ${it.label} » : une autre version sera créée.`); }));
+      }
+      chips.appendChild(btn("Ajouter", {cls: "sm ghost", icon: "plus"}, () => addSound(sc, drawChips)));
+    };
+    drawChips();
+    const img = el("img", {src: sc.thumb, alt: "", class: "sdthumb", title: "Voir ce plan"});
+    img.addEventListener("click", () => { if (ui.vid) { ui.vid.currentTime = sc.a + 0.05; ui.vid.play().catch(() => {}); } });
+    const mv = sc.events.length ? ` · ${sc.events.length} mouvement${sc.events.length > 1 ? "s" : ""}` : "";
+    return el("div", {class: "sdscene"}, img, el("div", {class: "col", style: "gap:8px;min-width:0"},
+      el("div", {class: "row", style: "gap:8px"}, el("b", {text: `Plan ${k + 1}`}), el("span", {class: "muted small", text: `${clock(sc.a)} – ${clock(sc.b)}${mv}`})), chips));
+  }
+  async function addSound(sc, redraw) {
+    vocab = vocab || await call("sd_vocab");
+    if (!vocab) return;
+    const box = el("div", {class: "col", style: "gap:8px"});
+    const kind = seg([["amb", "Ambiance"], ["fx", "Bruitage"]], "fx", (v) => { cur = v; fill(); });
+    let cur = "fx";
+    const pick = el("select", {class: "select"});
+    const fill = () => { pick.textContent = ""; pick.appendChild(el("option", {value: "", text: "Choisir dans la liste…"})); for (const v of vocab[cur]) pick.appendChild(el("option", {value: v.id, text: v.label})); };
+    fill();
+    const txt = el("input", {type: "text", class: "input", placeholder: "…ou décris le son en anglais : glass breaking, heavy rain on a car roof", maxlength: 200});
+    const ok = btn("Ajouter", {cls: "primary sm"}, () => {
+      const v = vocab[cur].find((x) => x.id === pick.value);
+      const t = txt.value.trim();
+      if (!v && !t) { toast("Choisis un son ou décris-le.", true); return; }
+      const item = v ? {id: v.id, kind: cur, label: v.label, prompt: v.prompt, score: 0, on: true, seed: 1}
+        : {id: "libre", kind: cur, label: t.slice(0, 40), prompt: t + ", clean recording, no music", score: 0, on: true, seed: 1};
+      sc.sounds.push(item); dlg.remove(); redraw(); send();
+    });
+    box.append(kind, pick, txt, el("span", {class: "muted small", text: "L'IA comprend mieux l'anglais. Une ambiance dure tout le plan, un bruitage se cale sur les mouvements."}),
+      el("div", {class: "row"}, el("div", {class: "spacer"}), btn("Annuler", {cls: "sm ghost"}, () => dlg.remove()), ok));
+    const dlg = el("div", {class: "sdadd card"}, el("h2", {text: `Ajouter un son au plan ${sc.i + 1}`}), box);
+    document.body.appendChild(dlg);
+    pick.focus();
+  }
+  function updateRun() {
+    if (!ui.go || !st) return;
+    const running = st.phase === "generate";
+    ui.go.disabled = running;
+    ui.stop.classList.toggle("hidden", !running);
+    ui.prog.textContent = "";
+    if (running) {
+      ui.prog.append(el("div", {class: "row", style: "gap:10px"}, el("span", {class: "spin"}), el("b", {text: st.text || "Création…"}),
+        st.device ? el("span", {class: "muted small", text: "sur la " + st.device}) : null), el("div", {class: "bar"}, el("i", {style: `width:${st.pct}%`})));
+    } else {
+      if (st.error) ui.prog.append(el("b", {style: "color:var(--bad)", text: st.error}));
+      else if (st.text) ui.prog.append(el("span", {class: "muted", text: st.text}));
+      else ui.prog.append(el("span", {class: "muted", text: st.todo ? `${st.todo} son${st.todo > 1 ? "s" : ""} à créer par l'IA (quelques secondes chacun sur la carte graphique).` : "Tout est déjà créé : seul le placement sera refait."}));
+    }
+    ui.go.lastChild.textContent = st.result ? "Refaire le son" : "Créer le son";
+    // résultat
+    const key = st.result ? st.preview_url : "";
+    if (ui.res.dataset.k !== key) {
+      ui.res.dataset.k = key;
+      ui.res.textContent = "";
+      if (st.result) {
+        ui.which.setValue("new"); swapVideo("new");
+        const saveB = btn("Enregistrer la vidéo et les pistes", {cls: "primary", icon: "save"}, async () => {
+          const r = await call("sd_save", S.sid, true, true);
+          if (!r || r.error) { toast((r && r.error) || "Enregistrement impossible.", true); return; }
+          toast("Enregistré à côté de ta vidéo.");
+          if (r.paths && r.paths[0]) call("reveal", r.paths[0]);
+        });
+        const stuB = btn("Régler dans le Studio", {cls: "", icon: "wave"}, async () => {
+          const r = await call("sd_studio", S.sid);
+          if (!r || r.error) { toast((r && r.error) || "Impossible d'ouvrir le Studio.", true); return; }
+          const T = SAVED.studio || (SAVED.studio = {files: [], roles: {}, sid: null, fields: null, playing: false, ab: "moby"});
+          if (T.sid) { await call("studio_close"); T.sid = null; }
+          T.files = r.files.slice(); T.roles = Object.assign({}, r.roles); T.video = r.video; T.autoOpen = true;
+          go("studio");
+        });
+        ui.res.append(el("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, saveB, stuB,
+          el("span", {class: "muted small", text: `Pistes : ${st.result.stems.map((x) => x.name).join(", ")} · créé en ${String(st.result.secs).replace(".", ",")} s`})));
+      }
+    }
+  }
+
+  if (S.sid) call("sd_state", S.sid).then((r) => { if (r) { plan = null; start(r); } else { S.sid = null; drawPick(); } });
+  else drawPick();
+  return {
+    leave() { alive = false; clearInterval(poll); clearInterval(modelWait); document.querySelectorAll(".sdadd").forEach((d) => d.remove()); if (ui.vid) ui.vid.pause(); },
+    drop(paths) { if (paths && paths.length) { if (S.sid) call("sd_close"); S.sid = null; plan = null; open(paths[0]); } },
   };
 };
 
