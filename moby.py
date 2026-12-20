@@ -381,9 +381,17 @@ class AppUpdater:
         if IS_WIN:
             # PowerShell caché : attend la fermeture de Moby, lance l'installateur en silencieux ; l'installateur rouvre Moby.
             # (pas de fichier .cmd : ses fenêtres de console s'affichaient et la boucle d'attente se bloquait)
+            # Avant l'installateur : les programmes de Moby encore ouverts (dictée, moteurs IA) sont fermés, sinon l'installation
+            # silencieuse s'annule ; si elle échoue quand même, l'ancienne version est rouverte (jamais rester sans Moby).
             setup = self.file.replace("'", "''")
+            dep = os.path.normpath(DEP_DIR).replace("'", "''")
+            app = (install_dir() or os.path.dirname(os.path.abspath(sys.executable))).replace("'", "''")
+            exe = (installed_exe() or os.path.abspath(sys.executable)).replace("'", "''")
             ps = (f"$ErrorActionPreference='SilentlyContinue'; Wait-Process -Id {pid} -Timeout 60; Start-Sleep -Milliseconds 500; "
-                  f"Start-Process -FilePath '{setup}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS'")
+                  f"Get-Process | Where-Object {{ $_.Id -ne $PID -and $_.Path -and ($_.Path -like '{dep}\\*' -or $_.Path -like '{app}\\*') }} | "
+                  f"Stop-Process -Force; Start-Sleep -Milliseconds 800; "
+                  f"$p = Start-Process -FilePath '{setup}' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS' -PassThru -Wait; "
+                  f"if ($p -and $p.ExitCode -ne 0) {{ Start-Process -FilePath '{exe}' }}")
             subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass",
                               "-Command", ps], creationflags=O.NO_WINDOW | 0x00000200, close_fds=True)
         else:

@@ -32,7 +32,9 @@ VersionInfoDescription=Moby — ta boîte à outils
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+; force : ferme aussi les programmes restés ouverts par une ancienne version (serveurs de la dictée…),
+; sinon l'installation silencieuse d'une mise à jour s'annulait et Moby ne se rouvrait pas
+CloseApplications=force
 RestartApplications=no
 
 [Languages]
