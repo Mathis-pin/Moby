@@ -19,7 +19,7 @@ import outils as O
 import son as S
 
 SR = 48000
-SEG = 22.0                                        # secondes écoutées en boucle
+SEG = 14.0                                        # secondes écoutées en boucle (court : chaque réglage s'entend vite)
 LISTEN = -16.0                                    # volume d'écoute commun à l'original et à Moby (LUFS)
 
 
@@ -27,6 +27,12 @@ class _Stale(Exception):
     """Un réglage plus récent est arrivé : le rendu en cours est abandonné."""
 WORK = os.path.join(O.WORK_DIR, "studio")
 PRESETS = os.path.join(O.DEP_DIR, "presets")
+PROJECTS = os.path.join(O.DEP_DIR, "studio_projets")
+
+
+def project_id(files):
+    import hashlib
+    return hashlib.sha1("|".join(sorted(os.path.normcase(f) for f in files)).encode()).hexdigest()[:16]
 
 # --------------------------------------------------------------------------
 # Les réglages : clé, libellé, groupe, type, bornes, et s'ils sont visibles sans « Réglages avancés »
@@ -63,6 +69,9 @@ MIX_FIELDS = [
     _r("tone", "Correction vers le son visé", "Ensemble", 0, 100, 5),
     _r("glue", "Liant (compression d'ensemble)", "Ensemble", 0, 100, 5),
     _r("warmth", "Chaleur (saturation de bande)", "Ensemble", 0, 100, 5),
+    _r("tune", "Justesse (correction des notes)", "Voix", 0, 100, 5,
+       hint="Recentre les notes chantées sur la gamme, sans effet robot : le rap parlé, les glissés et le vibrato ne bougent pas", slow=True),
+    {"key": "tkey", "label": "Tonalité", "group": "Voix", "type": "select", "options": [], "hint": "Auto : détectée sur la prod", "slow": True},
     _r("denoise", "Réduction du souffle", "Nettoyage", 0, 100, 5, slow=True, hint="Refait le nettoyage des voix (quelques secondes)"),
     _r("eqv", "Correction des fréquences de la voix", "Nettoyage", 0, 100, 5, slow=True, hint="Refait le nettoyage des voix"),
 ]
@@ -92,6 +101,9 @@ def fields(kind):
         f = dict(f)
         if f["key"] == "sound":
             f["options"] = [["auto", "Neutre"]] + targets
+        if f["key"] == "tkey":
+            f["options"] = [["auto", "Auto (détectée)"]] + [[f"{i}:{m}", f"{S.NOTE_NAMES[i]} {'majeur' if m == 'maj' else 'mineur'}"]
+                                                           for m in ("maj", "min") for i in range(12)]
         if f["key"] == "m_style":
             f["options"] = [["auto", "Auto (d'après le morceau)"]] + targets + [[k, v[0]] for k, v in S.MSTYLES.items()]
         out.append(f)
@@ -129,8 +141,23 @@ class Session:
         self.lock = threading.Lock()
         self.phase, self.pct, self.text, self.error = "prepare", 0.0, "Lecture des pistes…", ""
         self.P = defaults(kind)
+        self.auto = json.loads(json.dumps(self.P))           # réglages automatiques (pour « remettre en automatique »)
         self.prep = None                                    # mixage : préparation des pistes
         self.tracks = []
+        self.splitting = None
+        self.render_error = ""
+        self.splits = []
+        self.pid = project_id(files)
+        self.project = None
+        try:
+            self.project = json.load(open(os.path.join(PROJECTS, self.pid + ".json"), encoding="utf-8"))
+            if self.project.get("kind") == kind:
+                self.P.update({k: v for k, v in self.project.get("values", {}).items() if k in self.P})
+                self.splits = list(self.project.get("splits", []))
+            else:
+                self.project = None
+        except Exception:
+            self.project = None
         self.src = None                                     # mastering seul : le morceau
         self.plan = None                                    # analyse du morceau entier pour le mastering
         self.n = 0
@@ -144,6 +171,8 @@ class Session:
         self.export = None                                  # {"state", "pct", "text", "paths"}
         self.peaks = []
         self.full = {}                                      # morceau entier rendu pour le dernier réglage : {"gen", "moby", "pct"}
+        self.mixc = {}                                      # dernier mix du passage (si seul le mastering change)
+        self.memo = {}                                      # dernier mastering avant le limiteur (si seuls volume / écrêtage changent)
         self.orig_full = None
         self.want = threading.Event()
         self.alive = True
@@ -156,21 +185,30 @@ class Session:
     def _run(self):
         try:
             self._prepare()
-            self.phase = "ready"
-            self.want.set()
-            while self.alive:
-                self.want.wait(0.5)
-                if not self.alive:
-                    break
-                if not self.want.is_set():
-                    continue
-                self.want.clear()
-                self._render()
-                if not self.want.is_set() and self.done_gen == self.gen and self.full.get("gen") != self.pgen:
-                    self._render_full()
         except Exception as e:
             O.log_error(f"Studio : {e}")
             self.phase, self.error = "error", str(e) if isinstance(e, S.ToolError) else "Le Studio n'a pas pu préparer ces fichiers."
+            return
+        self.phase = "ready"
+        self.want.set()
+        while self.alive:
+            self.want.wait(0.5)
+            if not self.alive:
+                break
+            if not self.want.is_set():
+                continue
+            self.want.clear()
+            # une erreur sur un rendu ne doit jamais bloquer le Studio : on la signale et on continue
+            try:
+                self._render()
+                self.render_error = ""
+                if not self.want.is_set() and self.done_gen == self.gen and self.full.get("gen") != self.pgen:
+                    self._render_full()
+            except Exception as e:
+                O.log_error(f"Studio, rendu : {e!r}")
+                self.render_error = "Ce réglage n'a pas pu être appliqué (il est noté dans le journal d'erreurs). Change-le ou annule-le avec Ctrl+Z."
+                self.done_gen = self.gen
+                self.phase = "ready"
 
     def _prepare(self):
         if self.kind == "mix":
@@ -182,6 +220,14 @@ class Session:
             raw = np.zeros((max(len(t["x"]) for t in tracks), 2), dtype=np.float32)
             for t in tracks:
                 raw[:len(t["x"])] += t["x"]
+            # projet repris : prods découpées remplacées par leurs pistes (gardées sur le disque)
+            for d in (self.project or {}).get("splits", []):
+                t = next((t for t in tracks if t["name"] == d.get("name")), None)
+                parts = [p for p in d.get("parts", []) if os.path.isfile(p.get("path", ""))]
+                if t and parts:
+                    i = tracks.index(t)
+                    tracks[i:i + 1] = [{"name": p["name"], "path": p["path"], "x": S._fit(S.load(p["path"], SR), len(t["x"])),
+                                        "role": p["role"], "gain": 0.0, "pan": None} for p in parts]
             self.raw = raw
             self.tracks = tracks
             self.prep = S.mix_prepare(tracks, SR, {**S.MIX_DEFAULTS, **self.P}, say=lambda p, t: self._say(22 + p * 0.45, t))
@@ -197,7 +243,9 @@ class Session:
         self.peaks = _peaks(ref)
         self.seg = _loudest(ref, int(SEG * SR))
         self._say(75, "Analyse du morceau pour le mastering…")
-        self._plan(ref if self.kind == "master" else None)
+        # le mastering d'un passage se règle sur le morceau entier : pour un mix, une première version rapide suffit
+        # (pistes nettoyées à leur niveau de base) ; le vrai mix complet se calcule ensuite en fond
+        self._plan(ref)
 
     def _plan(self, mixed=None):
         """Analyse du morceau entier (équilibre, dynamique) : le mastering d'un extrait se règle comme celui du morceau."""
@@ -238,9 +286,16 @@ class Session:
             if moved or self.prep.get("key") != tuple(P.get(k, S.MIX_DEFAULTS[k]) for k in S.PREP_KEYS):
                 self._say(5, "Préparation des pistes modifiées…")
                 self.prep = S.mix_prepare(self.tracks, SR, {**S.MIX_DEFAULTS, **self._mixP()}, old=self.prep)
-            y, detail = S.mix_render(self.prep, self._mixP(), a, b, say=lambda p, t: self._say(p * 0.6, t))
-            self.detail = detail
+                self.mixc = {}
+            mk = json.dumps(self._mixP(), sort_keys=True, default=str) + f"|{a}|{b}|{id(self.prep)}"
+            if self.mixc.get("k") == mk:                         # seul le mastering a changé : le mix est déjà fait
+                y = self.mixc["y"]
+            else:
+                y, detail = S.mix_render(self.prep, self._mixP(), a, b, say=lambda p, t: self._say(p * 0.6, t))
+                self.detail = detail
+                self.mixc = {"k": mk, "y": y}
         else:
+            mk = f"{a}|{b}"
             y = self.src[a:b]
         orig = self.raw[a:b]
         if P["m_on"]:
@@ -248,7 +303,10 @@ class Session:
                 self._say(55, "Analyse du morceau entier…")
                 _, info = S.master(self.plan_mixed, SR, None, **self._mkw(), extra={**self._mextra(True), "plan_only": True})
                 self.plan = info["plan"]
-            y, info = S.master(y, SR, None, **self._mkw(), plan=self.plan, extra=self._mextra(True),
+            memo_key = mk + json.dumps([P[k] for k in ("m_style", "m_eq", "m_dyn", "m_width", "m_polish", "m_warmth", "m_low", "m_high")],
+                                       default=str) + str(id(self.plan))
+            y, info = S.master(y, SR, None, **self._mkw(), plan=self.plan,
+                               extra={**self._mextra(True), "memo": self.memo, "memo_key": memo_key},
                                say=lambda p, t: self._say(60 + p * 0.35, t))
             self.minfo = info
         if gen != self.gen:                                  # un réglage plus récent attend : on ne publie pas celui-ci
@@ -278,7 +336,8 @@ class Session:
         self.full = {"gen": gen, "pct": 0, "moby": None}
 
         def say(p, t):
-            if self.pgen != gen or not self.alive:
+            # un réglage plus récent, ou un passage à recalculer : le morceau entier attend (il ne doit jamais ralentir l'écoute)
+            if self.pgen != gen or not self.alive or self.want.is_set():
                 raise _Stale()
             self.full["pct"] = round(p)
         try:
@@ -305,6 +364,64 @@ class Session:
                         pass
         except _Stale:
             self.want.set()
+
+    def split(self, name):
+        """Découpe une prod (une seule piste) en batterie, basse, guitare, piano, autres instruments et voix, qui deviennent des
+        pistes du mix. Le découpage est gardé : rouvrir le même fichier ne le refait pas."""
+        import ia as IA
+        if self.kind != "mix" or (self.splitting or {}).get("state") == "running":
+            return {"ok": False}
+        if not IA.asset_ok("demucs6"):
+            a = IA.ASSETS["demucs6"]
+            return {"need": "demucs6", "label": a["label"], "size": a["size"]}
+        t = next((t for t in self.tracks if t["name"] == name), None)
+        if not t:
+            return {"ok": False}
+        self.splitting = {"state": "running", "pct": 0, "text": "Découpage de la prod…", "name": name}
+        threading.Thread(target=self._split, args=(t,), daemon=True).start()
+        return {"ok": True}
+
+    def _split(self, t):
+        import hashlib
+        import ia as IA
+        sp = self.splitting
+        try:
+            st = os.stat(t["path"])
+            key = hashlib.sha1(f"{t['path']}|{st.st_size}|{st.st_mtime}".encode()).hexdigest()[:16]
+            d = os.path.join(O.DEP_DIR, "studio_decoupes", key)
+            names = {"drums": "Batterie", "bass": "Basse", "other": "Autres instruments", "vocals": "Voix de la prod",
+                     "guitar": "Guitare", "piano": "Piano"}
+            roles = {"drums": "drums", "bass": "bass", "other": "inst", "vocals": "back", "guitar": "inst", "piano": "inst"}
+            if not all(os.path.isfile(os.path.join(d, f"{k}.wav")) for k in names):
+                os.makedirs(d, exist_ok=True)
+                mix = S.load(t["path"], 44100).T
+                stems = IA.stems6(mix, say=lambda p, txt: sp.update(pct=round(p * 0.9), text=txt))
+                for k, y in stems.items():
+                    S.save(os.path.join(d, f"{k}.wav"), y.T.astype(np.float32), 44100, S.ENC["wav24"][1])
+            sp.update(pct=92, text="Préparation des nouvelles pistes…")
+            base = os.path.splitext(t["name"])[0]
+            new = []
+            for k, label in names.items():
+                p = os.path.join(d, f"{k}.wav")
+                x = S.load(p, SR)
+                x = S._fit(x, len(t["x"]))
+                if S.loudness(x, SR)["I"] < -50:                 # rien dans cette famille (ex. pas de piano)
+                    continue
+                new.append({"name": f"{base} · {label}", "path": p, "x": x, "role": roles[k], "gain": 0.0, "pan": None})
+            i = self.tracks.index(t)
+            self.tracks[i:i + 1] = new
+            self.splits.append({"name": t["name"], "parts": [{"name": q["name"], "path": q["path"], "role": q["role"]} for q in new]})
+            self.prep = S.mix_prepare(self.tracks, SR, {**S.MIX_DEFAULTS, **self._mixP()}, old=self.prep)
+            self.mixc = {}
+            sp.update(state="done", pct=100, text=f"Prod découpée en {len(new)} pistes.")
+            self.save_project()
+            with self.lock:
+                self.gen += 1
+                self.pgen += 1
+            self.want.set()
+        except Exception as e:
+            O.log_error(f"Studio, découpage : {e}")
+            sp.update(state="error", text=str(e) if isinstance(e, S.ToolError) else "Le découpage a échoué.")
 
     def peaks_at(self, t0, t1, n):
         """Forme d'onde de chaque piste entre t0 et t1 (secondes), en n points : pour le zoom."""
@@ -343,10 +460,22 @@ class Session:
                     self.P[k] = v if isinstance(self.P[k], str) or isinstance(v, str) else (bool(v) if isinstance(self.P[k], bool) else float(v))
             self.gen += 1
             self.pgen += 1
-            if any(k in (values or {}) for k in ("m_style", "m_eq", "m_low", "m_high", "m_width")):
+            self.save_project()
+            if "m_style" in (values or {}):
                 self.plan = None                                # l'équilibre visé change : on refait l'analyse
             self.want.set()
             return self.gen
+
+    def save_project(self):
+        """Tout est gardé à chaque réglage : rouvrir les mêmes fichiers reprend là où on s'était arrêté."""
+        try:
+            os.makedirs(PROJECTS, exist_ok=True)
+            name = os.path.basename(os.path.dirname(self.files[0])) if len(self.files) > 1 else os.path.splitext(os.path.basename(self.files[0]))[0]
+            json.dump({"name": name, "kind": self.kind, "files": self.files, "roles": self.roles, "values": self.P,
+                       "splits": self.splits, "saved": time.time()},
+                      open(os.path.join(PROJECTS, self.pid + ".json"), "w", encoding="utf-8"), ensure_ascii=False)
+        except Exception as e:
+            O.log_error(f"Studio, projet : {e}")
 
     def seek(self, start_s):
         L = int(SEG * SR)
@@ -367,41 +496,81 @@ class Session:
                 "seg": [self.seg[0] / SR, self.seg[1] / SR], "dur": self.n / SR, "peaks": self.peaks,
                 "detail": self.detail[:60], "export": self.export,
                 "tracks": [{"name": t["name"], "role": t["role"]} for t in self.tracks] if self.kind == "mix" else [],
-                "fx_kinds": S.FX_KINDS, "roles": S.ROLES}
+                "fx_kinds": S.FX_KINDS, "roles": S.ROLES, "split": self.splitting,
+                "tonality": (f"{S.NOTE_NAMES[self.prep['tonality'][0]]} {'majeur' if self.prep['tonality'][1] else 'mineur'}"
+                             if self.prep and self.prep.get("tonality") else ""), "resumed": bool(self.project), "auto": self.auto,
+                "render_error": self.render_error}
 
-    def start_export(self):
+    def start_export(self, extras=None):
         if self.export and self.export.get("state") == "running":
             return
         self.export = {"state": "running", "pct": 0, "text": "Mix du morceau entier…", "paths": []}
-        threading.Thread(target=self._export, args=(dict(self.P),), daemon=True).start()
+        ok = {"stream", "instru", "acap", "tv", "stems"}
+        threading.Thread(target=self._export, args=(json.loads(json.dumps(self.P)), [x for x in (extras or []) if x in ok]), daemon=True).start()
 
-    def _export(self, P):
+    def _export(self, P, extras):
+        """Le morceau entier, exactement avec les réglages du moment, plus les versions demandées."""
         e = self.export
         try:
             src = self.files[0]
             d = os.path.dirname(src)
-            # plusieurs pistes : le nom du dossier du projet ; un seul fichier : son nom
             base = os.path.basename(d) if len(self.files) > 1 else os.path.splitext(os.path.basename(src))[0]
-            say = lambda p, t: e.update(pct=round(p), text=t)
+            jobs = [("", None, P["m_on"], None)]
+            if "stream" in extras and P["m_on"]:
+                jobs.append((" - streaming (-14)", None, True, -14.0))
             if self.kind == "mix":
-                y, _ = S.mix_render(self.prep, {k: v for k, v in P.items() if k in S.MIX_DEFAULTS or k in ("tracks", "regions")},
-                                    say=lambda p, t: say(p * 0.5, t))
-                pm = _free(os.path.join(d, f"{base} - mix Studio.wav"))
-                S.save(pm, y, SR, S.ENC["wav24"][1])
-                e["paths"].append(pm)
-            else:
-                y = self.src
-            if P["m_on"]:
-                st = P["m_style"]
-                z, info = S.master(y, SR, None, eq=float(P["m_eq"]), dyn=float(P["m_dyn"]), stereo=float(P["m_width"]),
-                                   ceil=float(P["m_ceil"]), target=float(P["m_target"]), power="loud", style=st,
-                                   extra={"clip": float(P["m_clip"]), "polish": float(P["m_polish"]), "warmth": float(P["m_warmth"]),
-                                          "low": float(P["m_low"]), "high": float(P["m_high"])},
-                                   say=lambda p, t: say(50 + p * 0.48, t))
-                pz = _free(os.path.join(d, f"{base} - master Studio.wav"))
-                S.save(pz, z, SR, S.ENC["wav24"][1])
-                e["paths"].append(pz)
-                e["master"] = {"lufs": round(info["out"]["I"], 1), "tp": round(float(info.get("codec_tp") or 0), 1)}
+                voices = {q["name"] for q in self.prep["tracks"] if q["role"] in ("lead", "back")}
+                lead = {q["name"] for q in self.prep["tracks"] if q["role"] == "lead"}
+                names = [q["name"] for q in self.prep["tracks"]]
+                if "instru" in extras and voices:
+                    jobs.append((" - instrumentale", {n: {"mute": True} for n in voices}, P["m_on"], None))
+                if "tv" in extras and lead:
+                    jobs.append((" - TV (sans voix principale)", {n: {"mute": True} for n in lead}, P["m_on"], None))
+                if "acap" in extras and voices:
+                    jobs.append((" - a cappella", {n: {"solo": True} for n in voices}, False, None))
+                if "stems" in extras:
+                    fam = {"voix": ("lead", "back"), "batterie": ("drums",), "basse": ("bass",), "instruments": ("inst", "beat", "fx")}
+                    for label, roles in fam.items():
+                        sel = [q["name"] for q in self.prep["tracks"] if q["role"] in roles]
+                        if sel and len(sel) < len(names):
+                            jobs.append((f" - piste {label}", {n: {"solo": True} for n in sel}, False, None))
+            mixed_cache = None
+            for k, (suffix, tracks, master, target) in enumerate(jobs):
+                part = lambda p, t, k=k: e.update(pct=round((k + p / 100) / len(jobs) * 100), text=t)
+                if self.kind == "mix":
+                    if tracks is None and mixed_cache is not None:
+                        y = mixed_cache
+                    else:
+                        MP = {kk: v for kk, v in P.items() if kk in S.MIX_DEFAULTS or kk in ("regions",)}
+                        TR = json.loads(json.dumps(P.get("tracks") or {}))
+                        for n, v in (tracks or {}).items():
+                            TR.setdefault(n, {}).update(v)
+                        MP["tracks"] = TR
+                        y, _ = S.mix_render(self.prep, MP, say=lambda p, t: part(p * 0.5, "Mix" + (suffix or " du morceau entier") + "…"))
+                        if tracks is None:
+                            mixed_cache = y
+                    if k == 0:
+                        pm = _free(os.path.join(d, f"{base} - mix Studio.wav"))
+                        S.save(pm, y, SR, S.ENC["wav24"][1])
+                        e["paths"].append(pm)
+                else:
+                    y = self.src
+                if master:
+                    z, info = S.master(y, SR, None, eq=float(P["m_eq"]), dyn=float(P["m_dyn"]), stereo=float(P["m_width"]),
+                                       ceil=float(P["m_ceil"]), target=float(target if target is not None else P["m_target"]), power="loud",
+                                       style=P["m_style"],
+                                       extra={"clip": float(P["m_clip"]), "polish": float(P["m_polish"]), "warmth": float(P["m_warmth"]),
+                                              "low": float(P["m_low"]), "high": float(P["m_high"])},
+                                       say=lambda p, t: part(50 + p * 0.48, "Master" + suffix + "…"))
+                    pz = _free(os.path.join(d, f"{base} - master Studio{suffix}.wav"))
+                    S.save(pz, z, SR, S.ENC["wav24"][1])
+                    e["paths"].append(pz)
+                    if k == 0:
+                        e["master"] = {"lufs": round(info["out"]["I"], 1), "tp": round(float(info.get("codec_tp") or 0), 1)}
+                elif k > 0:
+                    pz = _free(os.path.join(d, f"{base}{suffix}.wav"))
+                    S.save(pz, y, SR, S.ENC["wav24"][1])
+                    e["paths"].append(pz)
             e.update(state="done", pct=100, text="Terminé.")
         except Exception as ex:
             O.log_error(f"Studio, export : {ex}")
@@ -451,6 +620,20 @@ def _loudest(x, L):
 # Registre des sessions (une à la fois : le Studio garde beaucoup de son en mémoire)
 # --------------------------------------------------------------------------
 SESSIONS = {}
+
+
+def recent_projects(limit=12):
+    out = []
+    if os.path.isdir(PROJECTS):
+        for f in os.listdir(PROJECTS):
+            try:
+                d = json.load(open(os.path.join(PROJECTS, f), encoding="utf-8"))
+                if all(os.path.isfile(p) for p in d.get("files", [])):
+                    out.append({"id": f[:-5], "name": d.get("name", ""), "files": d["files"], "roles": d.get("roles", {}),
+                                "saved": d.get("saved", 0), "n": len(d["files"])})
+            except Exception:
+                pass
+    return sorted(out, key=lambda p: -p["saved"])[:limit]
 
 
 def open_session(files, roles=None):

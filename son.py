@@ -14,6 +14,7 @@ La chaîne de mastering, dans l'ordre :
 import os
 import re
 import json
+import functools
 import math
 import time
 import shutil
@@ -672,6 +673,12 @@ def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=Non
     offset = here - a["I"] if plan else 0.0                      # extrait plus fort ou plus calme que le morceau entier
     x = x * 10 ** ((-20 - a["I"] - offset) / 20)                 # niveau de travail fixe
     info = {"src": a}
+    memo, mkey = extra.get("memo"), extra.get("memo_key")         # Studio : l'égalisation et la compression déjà faites
+    if memo is not None and mkey is not None and memo.get("key") == mkey:
+        y, saved = memo["y"], memo["info"]
+        info.update(saved)
+        learned, style = saved.get("learned"), saved.get("_style")
+        return _master_end(y, sr, info, ref, learned, style, target, ceil, power, extra, offset, say)
 
     say(20, "Équilibre des fréquences…")
     learned = None
@@ -732,6 +739,14 @@ def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=Non
         say(58, "Finition : brillance et chaleur…")
         y = polish(y, sr, pol, heat)
 
+    if memo is not None and mkey is not None:
+        memo.clear()
+        memo.update(key=mkey, y=y, info={k: v for k, v in info.items() if k != "src"} | {"_style": style})
+    return _master_end(y, sr, info, ref, learned, style, target, ceil, power, extra, offset, say)
+
+
+def _master_end(y, sr, info, ref, learned, style, target, ceil, power, extra, offset, say):
+    """Fin du mastering : écrêtage doux, limiteur, test AAC, mesures."""
     say(65, "Volume final…")
     if target is None:
         # cible apprise : le bas de la plage des morceaux (un peu moins fort que la médiane, beaucoup plus de punch)
@@ -754,7 +769,7 @@ def master(x, sr, ref=None, eq=0.75, eq_max=6.0, stereo=0.6, dyn=0.6, target=Non
         info["codec_tp"] = tp = codec_peak(y, sr)
     info.update(target=target, gr=gr, capped=capped)
     say(88, "Contrôle du résultat…")
-    info["out"] = analyse(y, sr)
+    info["out"] = {"I": loudness(y, sr)["I"]} if extra.get("fast") else analyse(y, sr)
     return y, info
 
 
@@ -1079,6 +1094,7 @@ def deess(x, sr, amount):
     return bands[0] + bands[1] * g + bands[2], float(np.percentile(gr, 98))
 
 
+@functools.lru_cache(maxsize=16)
 def room(sr, seconds, seed=3, predelay=0.02, size=1.0):
     """Réverbération naturelle, construite comme dans une vraie pièce : pré-délai (la voix reste devant), premières réflexions
     espacées au hasard et adoucies (elles disent la taille du lieu), puis une queue diffuse qui se densifie et dont les aigus
@@ -1549,9 +1565,9 @@ MIX_DEFAULTS = {
     # ensemble
     "glue": 0.5, "warmth": 0.5, "tone": 0.7, "sound": "auto",
     # préparation (changer ces trois-là refait le nettoyage des voix)
-    "denoise": 0.5, "eqv": 0.85, "vstyle": "auto",
+    "denoise": 0.5, "eqv": 0.85, "vstyle": "auto", "tune": 0.0, "tkey": "auto",
 }
-PREP_KEYS = ("denoise", "eqv", "vstyle")
+PREP_KEYS = ("denoise", "eqv", "vstyle", "tune", "tkey")
 
 
 def mix_prepare(tracks, sr, P=None, say=None, old=None):
@@ -1562,6 +1578,17 @@ def mix_prepare(tracks, sr, P=None, say=None, old=None):
     say = say or (lambda p, t: None)
     key = tuple(P[k] for k in PREP_KEYS)
     n = max(len(t["x"]) for t in tracks)
+    # tonalité du morceau (pour la justesse) : donnée, sinon détectée sur la musique, sinon sur la voix
+    tonality = None
+    if P["tune"] > 0:
+        if isinstance(P["tkey"], str) and P["tkey"] != "auto" and ":" in P["tkey"]:
+            a_, b_ = P["tkey"].split(":")
+            tonality = (int(a_) % 12, b_ == "maj")
+        else:
+            mus = [t["x"] for t in tracks if t["role"] not in ("lead", "back", "fx")]
+            src = _fit_sum(mus, n) if mus else _fit_sum([t["x"] for t in tracks if t["role"] == "lead"], n)
+            tt, maj, conf = detect_key(src, sr)
+            tonality = (tt, maj)
     reuse = {t["name"]: t for t in (old or {}).get("tracks", [])}
     out = []
     for k, t in enumerate(tracks):
@@ -1589,6 +1616,11 @@ def mix_prepare(tracks, sr, P=None, say=None, old=None):
                 cur = cur + _hp(150, 18) * 0.5
             x = apply_eq(x, sr, cur, cur)
             q["notes"].append("fréquences corrigées")
+            if P["tune"] > 0 and tonality is not None:
+                say(70 * k / len(tracks), f"Justesse : {t['name']}")
+                x, msg = tune_voice(x, sr, P["tune"] * (1.0 if role == "lead" else 0.8), key=tonality)
+                if msg:
+                    q["notes"].append(msg.replace("Justesse : ", "justesse : "))
         else:
             m, _ = spectrum(x, sr)
             res = resonances(m) if role != "beat" else np.zeros_like(GRID)
@@ -1604,7 +1636,7 @@ def mix_prepare(tracks, sr, P=None, say=None, old=None):
     live = [q for q in out if not q.get("silent")]
     if not live:
         raise ToolError("Toutes les pistes sont silencieuses.")
-    prep = {"sr": sr, "n": n, "tracks": out, "key": key}
+    prep = {"sr": sr, "n": n, "tracks": out, "key": key, "tonality": tonality}
     tmp = [{"role": q["role"], "pan": q["pan"], "x": q["x"], "kind": q.get("kind"), "name": q["name"]} for q in live]
     pans = auto_pans(tmp, sr)
     for q, t in zip(live, tmp):
@@ -1620,8 +1652,48 @@ def mix_prepare(tracks, sr, P=None, say=None, old=None):
     return prep
 
 
+def _fit_sum(xs, n):
+    s = np.zeros((n, 2), dtype=np.float32)
+    for x in xs:
+        s[:len(x)] += x[:n]
+    return s
+
+
 def _presence(g):
     return _bell(3200.0, g, 1.1) if abs(g) > 0.05 else np.zeros_like(GRID)
+
+
+def _track_fx(q, role, P, sr, a0, b):
+    """Le traitement propre à une piste (air, présence, « s », compression) sur le passage a0:b."""
+    x = q["x"][a0:b]
+    lu_in = loudness(x, sr)["I"]
+    done = list(q["notes"])
+    ds = 0.0
+    if role in ("lead", "back"):
+        av = P["air"] if role == "lead" else P["back_air"]
+        if av > 0:
+            x = air(x, sr, av)
+            done.append("air ajouté")
+        pg = (P["presence"] if role == "lead" else P["back_presence"]) * 5.0
+        if pg > 0.05:
+            pc = _presence(pg)
+            x = apply_eq(x, sr, pc, pc)
+            done.append(f"présence +{_n(pg)} dB")
+        x, ds = deess(x, sr, P["ess"])
+    if role == "lead":
+        # deux compresseurs qui travaillent peu chacun (un rapide puis un lent), et une copie très compressée dessous
+        c = P["vcomp"]
+        x, g1 = compress(x, sr, 1 + 1.0 * (0.5 + c), att=0.003, rel=0.06)
+        x, g2 = compress(x, sr, 1 + 0.5 * (0.5 + c), att=0.03, rel=0.3)
+        gr = g1 + g2
+        if c > 0:
+            par, _ = compress(x, sr, 8.0, att=0.002, rel=0.08)
+            x = x + par * 0.25 * c
+    else:
+        att = {"drums": 0.03, "bass": 0.02, "inst": 0.02}.get(role, 0.008)
+        ratio = 1 + (ROLE_RATIO[role] - 1) * (0.5 + (P["back_comp"] if role == "back" else P["glue"]))
+        x, gr = compress(x, sr, ratio, att=att)
+    return x.astype(np.float32), gr, ds, lu_in, done, loudness(x, sr)["I"]
 
 
 def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
@@ -1641,6 +1713,39 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
     nback = 0
     TR = P.get("tracks") if isinstance(P.get("tracks"), dict) else {}
     solo = {nm for nm, v in TR.items() if isinstance(v, dict) and v.get("solo")}
+    # traitement propre à chaque piste : gardé en mémoire (si seuls d'autres réglages changent, il n'est pas refait),
+    # et les pistes à refaire sont traitées en parallèle sur les cœurs du processeur
+    cache = prep.setdefault("cache", {}) if b - a0 < N else {}
+    fx, todo = {}, []
+    for q in live:
+        tq = TR.get(q["name"]) if isinstance(TR.get(q["name"]), dict) else {}
+        if tq.get("mute") or (solo and q["name"] not in solo):
+            continue
+        own = {"lead": ("air", "presence", "ess", "vcomp"), "back": ("back_air", "back_presence", "ess", "back_comp")}.get(q["role"], ("glue",))
+        ck = (a0, b, q["role"]) + tuple(round(float(P[kk]), 4) for kk in own)
+        hit = cache.get(q["name"])
+        if hit and hit[0] == ck:
+            fx[q["name"]] = hit[1]
+        else:
+            todo.append((q, ck))
+    if todo:
+        say(5, f"Traitement de {len(todo)} piste{'s' if len(todo) > 1 else ''}…")
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(t):
+            say(5, f"Piste : {t[0]['name']}")                   # permet d'abandonner (Studio : un réglage plus récent attend)
+            return _track_fx(t[0], t[0]["role"], P, sr, a0, b)
+        ex = ThreadPoolExecutor(max_workers=max(1, min(6, (os.cpu_count() or 2) - 1, len(todo))))
+        try:
+            futs = [ex.submit(one, t) for t in todo]
+            res = [f.result() for f in futs]
+        finally:
+            ex.shutdown(wait=True, cancel_futures=True)
+        for (q, ck), r in zip(todo, res):
+            r = (r[0], r[1], r[2], r[3], tuple(r[4]), r[5])
+            fx[q["name"]] = r
+            if b - a0 < N and (len(live) <= 24 or q["role"] in ("lead", "back")):
+                cache[q["name"]] = (ck, r)
     for k, q in enumerate(prep["tracks"]):
         role = q["role"]
         tq = TR.get(q["name"]) if isinstance(TR.get(q["name"]), dict) else {}
@@ -1650,34 +1755,8 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
             detail.append([q["name"], dict(ROLES)[role], "silencieuse", "—", "ignorée"])
             continue
         say(70 * k / max(1, len(prep["tracks"])), f"Piste {k + 1} sur {len(prep['tracks'])} : {q['name']}")
-        x = q["x"][a0:b]
-        lu_in = loudness(x, sr)["I"]
-        done = list(q["notes"])
-        ds = 0.0
-        if role in ("lead", "back"):
-            av = P["air"] if role == "lead" else P["back_air"]
-            if av > 0:
-                x = air(x, sr, av)
-                done.append("air ajouté")
-            pg = (P["presence"] if role == "lead" else P["back_presence"]) * 5.0
-            if pg > 0.05:
-                pc = _presence(pg)
-                x = apply_eq(x, sr, pc, pc)
-                done.append(f"présence +{_n(pg)} dB")
-            x, ds = deess(x, sr, P["ess"])
-        if role == "lead":
-            # deux compresseurs qui travaillent peu chacun (un rapide puis un lent), et une copie très compressée dessous
-            c = P["vcomp"]
-            x, g1 = compress(x, sr, 1 + 1.0 * (0.5 + c), att=0.003, rel=0.06)
-            x, g2 = compress(x, sr, 1 + 0.5 * (0.5 + c), att=0.03, rel=0.3)
-            gr = g1 + g2
-            if c > 0:
-                par, _ = compress(x, sr, 8.0, att=0.002, rel=0.08)
-                x = x + par * 0.25 * c
-        else:
-            att = {"drums": 0.03, "bass": 0.02, "inst": 0.02}.get(role, 0.008)
-            ratio = 1 + (ROLE_RATIO[role] - 1) * (0.5 + (P["back_comp"] if role == "back" else P["glue"]))
-            x, gr = compress(x, sr, ratio, att=att)
+        x, gr, ds, lu_in, done, lu_out = fx[q["name"]]
+        done = list(done)
         if gr > 0.3:
             done.append(f"compression {_n(gr)} dB")
         if ds > 0.5:
@@ -1686,9 +1765,7 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
         goal += {"lead": P["voice_db"], "back": P["voice_db"] * 0.5 + P["back_db"]}.get(role, P["beat_db"])
         if role == "bass":
             goal += P["low_db"]
-        # le volume se décide comme sur la piste entière : niveau de la piste nettoyée + ce que les traitements ont ajouté
-        # ou retiré sur ce passage (sinon un extrait fort serait baissé et un extrait calme remonté)
-        ref = q["lu"] + (loudness(x, sr)["I"] - lu_in if lu_in > -60 else 0.0)
+        ref = q["lu"] + (lu_out - lu_in if lu_in > -60 else 0.0)
         tg = float(tq.get("gain", q["gain"]) or 0.0)
         g = goal - ref + tg
         if g > 15 + max(0.0, tg):
@@ -1796,6 +1873,242 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
     return out.astype(np.float32), detail
 
 
+# --- justesse : correction des notes, discrète (pas l'effet « auto-tune ») ------------------------------------------
+NOTE_NAMES = ["do", "do♯", "ré", "mi♭", "mi", "fa", "fa♯", "sol", "la♭", "la", "si♭", "si"]
+_MAJ = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+_MIN = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
+
+def pitch_track(x, sr, hop_s=0.005, fmin=70.0, fmax=900.0):
+    """Hauteur (Hz) toutes les 5 ms par autocorrélation normalisée (méthode type YIN), 0 quand ce n'est pas une note.
+    Renvoie (f0, clarté 0-1, pas en échantillons)."""
+    m = (x[:, 0] + x[:, 1]) / 2 if x.ndim > 1 else x
+    step = max(1, sr // 16000)
+    y = conv(m, low_fir(min(3000, sr / step / 2.2), sr, 255), 127)[::step].astype(np.float32)
+    fs = sr / step
+    W = int(fs * 0.032)
+    hop = max(1, int(fs * hop_s))
+    lo, hi = int(fs / fmax), min(int(fs / fmin), W - 2)
+    n = max(0, (len(y) - 2 * W) // hop)
+    f0 = np.zeros(n, dtype=np.float32)
+    clar = np.zeros(n, dtype=np.float32)
+    if n == 0:
+        return f0, clar, hop * step
+    size = 1 << int(math.ceil(math.log2(2 * W)))
+    idx = np.arange(n) * hop
+    for s in range(0, n, 2048):
+        e = min(n, s + 2048)
+        fr = np.stack([y[i:i + 2 * W] for i in idx[s:e]])
+        a = fr[:, :W] - fr[:, :W].mean(axis=1, keepdims=True)
+        b = fr - fr.mean(axis=1, keepdims=True)
+        A = np.fft.rfft(a, size, axis=1)
+        B = np.fft.rfft(b, size, axis=1)
+        r = np.fft.irfft(np.conj(A) * B, size, axis=1)[:, :W]          # Σ a[j]·b[j+τ]
+        cs = np.concatenate([np.zeros((e - s, 1)), np.cumsum(b ** 2, axis=1)], axis=1)
+        eb = cs[:, W:2 * W] - cs[:, :W]
+        ea = (a ** 2).sum(axis=1, keepdims=True)
+        nr = r / np.sqrt(ea * eb + 1e-9)
+        q = nr[:, lo:hi]
+        k = np.argmax(q, axis=1)
+        best = q[np.arange(len(q)), k]
+        # le premier pic proche du meilleur (évite les octaves en dessous)
+        thr = best[:, None] * 0.92
+        first = np.argmax(q >= thr, axis=1)
+        kk = first.copy()                                          # puis on monte jusqu'au sommet de ce pic
+        rows = np.arange(len(q))
+        for _ in range(q.shape[1]):
+            nxt = np.minimum(kk + 1, q.shape[1] - 1)
+            up = q[rows, nxt] > q[rows, kk]
+            if not up.any():
+                break
+            kk = np.where(up, nxt, kk)
+        # interpolation parabolique autour du pic
+        kc = np.clip(kk, 1, q.shape[1] - 2)
+        y0, y1, y2 = q[np.arange(len(q)), kc - 1], q[np.arange(len(q)), kc], q[np.arange(len(q)), kc + 1]
+        den = (y0 - 2 * y1 + y2)
+        off = np.where(np.abs(den) > 1e-9, 0.5 * (y0 - y2) / np.where(np.abs(den) > 1e-9, den, 1), 0)
+        lag = lo + kc + np.clip(off, -0.5, 0.5)
+        loud = ea[:, 0] > 1e-7 * W
+        ok = (best > 0.8) & loud
+        f0[s:e] = np.where(ok, fs / lag, 0)
+        clar[s:e] = np.where(loud, best, 0)
+    return f0, clar, hop * step
+
+
+def detect_key(x, sr):
+    """Tonalité d'une prod ou d'une voix (profils de Krumhansl sur les 12 notes). Renvoie (tonique 0-11, majeur ?, confiance)."""
+    m = (x[:, 0] + x[:, 1]) / 2 if x.ndim > 1 else x
+    m = m[:: max(1, sr // 11025)][: 11025 * 120]
+    fs = sr / max(1, sr // 11025)
+    N = 4096
+    if len(m) < N * 4:
+        return 0, True, 0.0
+    fr = np.stack([m[i:i + N] for i in range(0, len(m) - N, N // 2)]) * np.hanning(N)
+    P = (np.abs(np.fft.rfft(fr, axis=1)) ** 2).mean(axis=0)
+    f = np.fft.rfftfreq(N, 1 / fs)
+    ok = (f > 60) & (f < 2000)
+    pc = (np.round(12 * np.log2(f[ok] / 440.0)) + 9) % 12
+    chroma = np.bincount(pc.astype(int), weights=np.sqrt(P[ok]), minlength=12)
+    chroma = chroma / (chroma.sum() + 1e-12)
+    best, out = -2.0, (0, True, 0.0)
+    scores = []
+    for t in range(12):
+        for maj, prof in ((True, _MAJ), (False, _MIN)):
+            c = float(np.corrcoef(np.roll(prof, t), chroma)[0, 1])
+            scores.append(c)
+            if c > best:
+                best, out = c, (t, maj, c)
+    return out
+
+
+def scale_of(tonic, major):
+    steps = [0, 2, 4, 5, 7, 9, 11] if major else [0, 2, 3, 5, 7, 8, 10]
+    return sorted((tonic + s) % 12 for s in steps)
+
+
+def tune_curve(f0, clar, hop_s, scale, amount):
+    """Correction en demi-tons à appliquer à chaque instant. On ne touche qu'aux notes tenues (le rap parlé et les glissés
+    ne bougent pas), on corrige le centre de la note et pas le vibrato, et on y va doucement (pas d'effet robot)."""
+    n = len(f0)
+    corr = np.zeros(n, dtype=np.float32)
+    if amount <= 0 or n == 0:
+        return corr
+    v = f0 > 0
+    midi = np.where(v, 69 + 12 * np.log2(np.maximum(f0, 1) / 440.0), 0)
+    allowed = np.array(scale)
+    i = 0
+    L = max(3, int(0.08 / hop_s))            # une note tenue : au moins 80 ms stables
+    while i < n:
+        if not v[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and v[j] and (j == i or abs(midi[j] - midi[j - 1]) < 0.6):
+            j += 1
+        seg = midi[i:j]
+        if j - i >= L:
+            # centre de la note (médiane glissante sur ~120 ms : le vibrato reste)
+            w = max(3, int(0.12 / hop_s)) | 1
+            pad = np.pad(seg, (w // 2, w // 2), mode="edge")
+            cen = np.array([np.median(pad[k:k + w]) for k in range(len(seg))])
+            spread = float(np.percentile(np.abs(np.diff(cen)), 90)) if len(cen) > 2 else 0
+            if spread < 0.08:                                    # assez stable pour être une note chantée
+                tgt = np.round(cen).copy()
+                # note la plus proche dans la gamme
+                for k in range(len(cen)):
+                    d = (allowed - (cen[k] % 12) + 6) % 12 - 6
+                    tgt[k] = cen[k] + d[np.argmin(np.abs(d))]
+                c = (tgt - cen)
+                c = np.where(np.abs(c) > 0.7, 0, c)              # trop loin : sans doute volontaire, on laisse
+                # moyenne par note (une seule correction par note, appliquée en douceur)
+                cm = float(np.median(c))
+                ramp = np.ones(len(seg), dtype=np.float32)
+                r = min(len(seg) // 3, int(0.04 / hop_s))
+                if r > 1:
+                    ramp[:r] = np.linspace(0, 1, r)
+                    ramp[-r:] = np.linspace(1, 0, r)
+                corr[i:j] = cm * amount * ramp
+        i = j
+    return corr
+
+
+def psola_shift(x, sr, f0, hop, semis):
+    """Décale la hauteur sans toucher au timbre ni à la durée (PSOLA) : chaque période de la voix est recopiée un peu plus
+    serrée ou plus espacée. Seulement là où une correction est demandée ; ailleurs, le son d'origine."""
+    m = (x[:, 0] + x[:, 1]) / 2 if x.ndim > 1 else x
+    side = (x[:, 0] - x[:, 1]) / 2 if x.ndim > 1 else None
+    n = len(m)
+    t_f = (np.arange(len(f0)) * hop + hop / 2).astype(np.float64)
+    act = np.abs(semis) > 0.02
+    if not act.any():
+        return x
+    out = m.copy()
+    # régions à traiter, avec 30 ms de marge pour les fondus
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], act.astype(np.int8), [0]])))
+    for a_i, b_i in zip(edges[::2], edges[1::2]):
+        a = max(0, int(t_f[a_i] - 0.03 * sr))
+        b = min(n, int(t_f[min(b_i, len(t_f) - 1)] + 0.03 * sr))
+        if b - a < int(0.05 * sr):
+            continue
+        tt = np.arange(a, b)
+        fz = np.interp(tt, t_f, np.where(f0 > 0, f0, 0))
+        if (fz <= 0).any():
+            good = fz > 0
+            if good.sum() < 10:
+                continue
+            fz = np.interp(tt, tt[good], fz[good])
+        rz = 2 ** (np.interp(tt, t_f, semis) / 12)
+        seg = m[a:b]
+        # marques d'analyse : une par période, calées sur les pics
+        marks = []
+        p = 0.0
+        while p < len(seg) - 1:
+            per = sr / fz[int(p)]
+            c = int(p)
+            w = int(per * 0.3)
+            lo_, hi_ = max(0, c - w), min(len(seg), c + w + 1)
+            k = lo_ + int(np.argmax(seg[lo_:hi_])) if hi_ > lo_ else c
+            marks.append(k)
+            p = max(k + per * 0.7, p + per)
+        marks = np.array(sorted(set(marks)))
+        if len(marks) < 4:
+            continue
+        # marques de synthèse : espacées de la période visée
+        res = np.zeros(len(seg), dtype=np.float64)
+        wsum = np.zeros(len(seg), dtype=np.float64)
+        s = float(marks[0])
+        while s < len(seg) - 1:
+            per_t = sr / (fz[int(s)] * rz[int(s)])
+            k = int(np.argmin(np.abs(marks - s)))
+            c = marks[k]
+            per = int(sr / fz[c])
+            L2 = per
+            lo_, hi_ = c - L2, c + L2
+            if lo_ >= 0 and hi_ <= len(seg):
+                g = seg[lo_:hi_] * np.hanning(2 * L2)
+                d0 = int(round(s)) - L2
+                a2, b2 = max(0, d0), min(len(seg), d0 + 2 * L2)
+                if b2 > a2:
+                    res[a2:b2] += g[a2 - d0:b2 - d0]
+                    wsum[a2:b2] += np.hanning(2 * L2)[a2 - d0:b2 - d0]
+            s += per_t
+        res = np.where(wsum > 1e-3, res / np.maximum(wsum, 1e-3), seg)
+        # fondu de 25 ms vers le son d'origine aux bords
+        f = min(int(0.025 * sr), len(seg) // 4)
+        env = np.ones(len(seg))
+        env[:f] = np.linspace(0, 1, f)
+        env[-f:] = np.linspace(1, 0, f)
+        out[a:b] = seg * (1 - env) + res * env
+    if side is None:
+        return out.astype(np.float32)
+    return np.stack([out + side, out - side], axis=1).astype(np.float32)
+
+
+def tune_voice(x, sr, amount, key=None):
+    """Corrige les notes chantées d'une voix vers la gamme (tonalité donnée, sinon détectée sur la voix).
+    Renvoie (voix, constat)."""
+    if amount <= 0:
+        return x, ""
+    f0, clar, hop = pitch_track(x, sr)
+    if not (f0 > 0).any():
+        return x, ""
+    if key is None:
+        t, maj, conf = detect_key(x, sr)
+    else:
+        t, maj = key
+    sc = scale_of(t, maj)
+    semis = tune_curve(f0, clar, hop / sr, sc, amount)
+    sm = int(0.03 * sr / hop) | 1                                  # passages adoucis (30 ms)
+    if sm > 1:
+        k = np.hanning(sm + 2)[1:-1]
+        semis = np.convolve(semis, k / k.sum(), mode="same").astype(np.float32)
+    notes = int((np.abs(np.diff(np.concatenate([[0], (np.abs(semis) > 0.05).astype(np.int8)]))) > 0).sum() // 2)
+    if notes == 0:
+        return x, f"Justesse : rien à corriger en {NOTE_NAMES[t]} {'majeur' if maj else 'mineur'}"
+    y = psola_shift(x, sr, f0, hop, semis)
+    return y, f"Justesse : {notes} note{'s' if notes > 1 else ''} recentrée{'s' if notes > 1 else ''} ({NOTE_NAMES[t]} {'majeur' if maj else 'mineur'})"
+
+
 # --- effets de voix posés sur des passages, et deuxième voix créée depuis la prise ------------------------------
 FX_KINDS = [["double", "Deuxième voix (derrière, décalée)"], ["doubles", "Doubles gauche et droite"], ["sat", "Saturation"],
             ["phone", "Téléphone"], ["radio", "Radio, lo-fi"], ["throw", "Écho de fin de phrase"], ["verb", "Grande réverbe"],
@@ -1814,8 +2127,8 @@ def _wobble(n, sr, seed, rate=0.8):
     cr = 200                                                       # calcul à 200 points par seconde, puis étiré : rapide
     m = max(8, int(n / sr * cr))
     v = np.interp(np.linspace(0, k - 1, m), np.arange(k), pts)
-    w = max(3, int(cr / rate / 3))
-    c = np.convolve(v, np.hanning(w) / np.hanning(w).sum(), mode="same")
+    w = max(3, min(int(cr / rate / 3), m - 1 if m % 2 == 0 else m))   # jamais plus long que la courbe (passages courts)
+    c = np.convolve(v, np.hanning(w) / np.hanning(w).sum(), mode="same")[:m]
     c = np.interp(np.linspace(0, m - 1, n), np.arange(m), c)
     return c / max(1e-9, float(np.abs(c).max()))
 
@@ -1973,6 +2286,7 @@ def integrate(lead, beat, sr, amt):
     return (y * math.sqrt(l0 / max(EPS, float((y ** 2).mean())))).astype(np.float32)
 
 
+@functools.lru_cache(maxsize=4)
 def vocal_plate(sr):
     h = room(sr, 1.0, seed=11, predelay=0.08, size=0.7)
     f = _hp(400, 12) + _shelf(6000, -9)

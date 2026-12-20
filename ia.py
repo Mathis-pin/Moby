@@ -76,6 +76,9 @@ ASSETS = {
     "mdx_voc": {"label": "MDX-Net Kim Vocal 2 (séparation)", "size": 67, "group": "Audio",
                 "desc": "Sépare la voix de la musique (karaoké, sample, remix).",
                 "files": [("https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx", "Kim_Vocal_2.onnx")]},
+    "demucs6": {"label": "HT-Demucs 6 pistes (découper une prod)", "size": 258, "group": "Audio",
+                "desc": "Découpe une prod en batterie, basse, guitare, piano, autres instruments et voix, pour les mixer séparément.",
+                "files": [("https://huggingface.co/adowu/htdemucs-6s-onnx/resolve/main/htdemucs_6s.onnx", "htdemucs_6s.onnx")]},
     "rnnoise": {"label": "RNNoise (débruitage de la voix)", "size": 1, "group": "Audio",
                 "desc": "Retire le souffle, le vent et les bruits de fond derrière une voix.",
                 "files": [("https://raw.githubusercontent.com/GregorR/rnnoise-models/master/somnolent-hogwash-2018-09-01/sh.rnnn", "sh.rnnn")]},
@@ -721,6 +724,37 @@ def separate(ctx, mix):
         out.append(np.stack(voc)[:, trim:-trim])
     v = np.concatenate(out, axis=1)[:, :n]
     return v * 1.009
+
+
+STEMS6 = ["drums", "bass", "other", "vocals", "guitar", "piano"]
+
+
+def stems6(mix, say=None):
+    """HT-Demucs 6 sources (Meta, licence MIT) : mix (2, n) à 44,1 kHz → {source: (2, n)}. Morceaux de 7,8 s qui se
+    chevauchent d'un quart, fondus linéaires, comme l'export de référence."""
+    import numpy as np
+    N = 343980
+    ov = N // 4
+    stride = N - ov
+    n = mix.shape[1]
+    k = max(1, -(-n // stride))
+    w = np.ones(N, dtype=np.float32)
+    w[:ov] = np.linspace(0, 1, ov, dtype=np.float32)
+    w[-ov:] = np.linspace(1, 0, ov, dtype=np.float32)
+    out = np.zeros((6, 2, k * stride + N), dtype=np.float32)
+    wt = np.zeros(k * stride + N, dtype=np.float32)
+    for i in range(k):
+        if say:
+            say(100 * i / k, f"Découpage de la prod… {int(100 * i / k)} %")
+        a = i * stride
+        seg = mix[:, a:a + N].astype(np.float32)
+        if seg.shape[1] < N:
+            seg = np.pad(seg, ((0, 0), (0, N - seg.shape[1])))
+        y = run_model("demucs6", {"mix": seg[None]})[0][0]
+        out[:, :, a:a + N] += y * w
+        wt[a:a + N] += w
+    out = out[:, :, :n] / np.maximum(wt[:n], 1e-8)
+    return dict(zip(STEMS6, out))
 
 
 @tool("separate", "Séparer voix et musique", "audio", "Sort la voix d'un côté et la musique de l'autre (karaoké, sample, remix).",

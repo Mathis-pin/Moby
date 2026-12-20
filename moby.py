@@ -2787,6 +2787,11 @@ def studio_peaks(sid, t0, t1, n):
         return []
 
 
+def studio_split(sid, name):
+    s = STU.get(_txt(sid, 20))
+    return s.split(_txt(name, 300)) if s else {"ok": False}
+
+
 def studio_seek(sid, start):
     s = STU.get(_txt(sid, 20))
     if s:
@@ -2794,16 +2799,24 @@ def studio_seek(sid, start):
     return True
 
 
-def studio_export(sid):
+def studio_export(sid, extras=None):
     s = STU.get(_txt(sid, 20))
     if s:
-        s.start_export()
+        s.start_export([_txt(x, 20) for x in (extras or [])][:8] if isinstance(extras, list) else [])
     return True
 
 
 def studio_close():
     STU.close_all()
     return True
+
+
+def studio_recent():
+    out = STU.recent_projects()
+    for p in out:
+        for f in p["files"]:
+            _allow(f)
+    return out
 
 
 def studio_presets():
@@ -3000,7 +3013,7 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        watch_list, watch_add, watch_remove, after_set, compare_view,
        recipe_list, recipe_save, recipe_delete, wifi_here, mix_roles, dictee_state, dictee_set, voice_list, voice_rename, voice_delete,
        voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place,
-       studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_set, studio_seek, studio_export, studio_close,
+       studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_split, studio_recent, studio_set, studio_seek, studio_export, studio_close,
        studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import]
 
 
