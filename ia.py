@@ -809,7 +809,10 @@ def t_denoise(ctx, f, o):
     tmp = tempfile.mkdtemp(prefix="moby_")
     shutil.copyfile(path_of("rnnoise"), os.path.join(tmp, "m.rnnn"))
     mix = {"light": 0.6, "normal": 0.85, "strong": 1.0}[o["strength"]]
-    flt = f"arnndn=m=m.rnnn:mix={mix}" + (",afftdn=nf=-25" if o["strength"] == "strong" else "") + ",highpass=f=70"
+    # le réseau de débruitage sort parfois des valeurs invalides (NaN) sur des passages de silence numérique : l'encodeur MP3 plante
+    # dessus (« el >= 0, psymodel.c »). On les remplace par du silence et on borne le niveau avant l'encodage.
+    clean = "aeval=exprs='if(isnan(val(ch))+isinf(val(ch)),0,clip(val(ch),-1,1))':c=same"
+    flt = f"arnndn=m=m.rnnn:mix={mix}" + (",afftdn=nf=-25" if o["strength"] == "strong" else "") + ",highpass=f=70," + clean
     if inf["has_video"]:
         out = ctx.out(f, "_débruité")
         args = ["-i", os.path.abspath(f), "-map", "0:v?", "-map", "0:a", "-c:v", "copy", "-af", flt, "-c:a", "aac", "-b:a", "256k", os.path.abspath(out)]

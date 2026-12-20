@@ -2773,6 +2773,64 @@ def studio_open(paths, roles=None, video=None):
     return {**_stu_state(s), "fields": STU.fields(s.kind)}
 
 
+def studio_ref_pick(sid):
+    """Choisir un morceau de référence et le préparer au même volume que le rendu."""
+    s = STU.get(_txt(sid, 20))
+    if not s:
+        return None
+    exts = [e for e in TL.EXT.get("audio", ())] + [e for e in TL.EXT.get("video", ())]
+    p = _dialog_open(False, (f"Audio et vidéo ({_pattern(exts)})", "Tous les fichiers (*.*)"))
+    if not p:
+        return None
+    try:
+        r = s.set_reference(p[0])
+    except Exception as e:
+        log_error(f"Studio, référence : {e}")
+        return {"error": "Ce morceau n'a pas pu être lu."}
+    return {"name": r["name"], "db": r["db"], "url": MEDIA.url(r["path"]) if MEDIA else ""}
+
+
+def studio_reset(sid):
+    """Recommencer à zéro : on oublie les réglages, les zones et les découpes, et on rouvre les mêmes fichiers comme la première fois."""
+    s = STU.get(_txt(sid, 20))
+    if not s:
+        return None
+    files, video = list(s.files), s.video
+    pid = s.pid
+    STU.close_all()
+    STU.forget_project(pid)
+    return studio_open(files, None, video)
+
+
+def studio_forget(pid):
+    return STU.forget_project(_txt(pid, 60))
+
+
+def rec_delete(path):
+    """Supprime une prise faite dans Moby : prise de voix (Musique/Moby) ou enregistrement d'écran (Vidéos/Moby). Rien d'autre."""
+    p = os.path.normpath(_txt(path, 2000))
+    home = os.path.expanduser("~")
+    ok = {os.path.normpath(os.path.join(home, "Music", "Moby")): r"Prise de voix [\d\- .]+\.wav",
+          os.path.normpath(os.path.join(home, "Videos" if IS_WIN else "Movies", "Moby")): r"Écran [\d\- .]+\.mp4"}
+    rx = ok.get(os.path.dirname(p))
+    if not rx or not re.fullmatch(rx, os.path.basename(p)):
+        return False
+    try:
+        os.remove(p)
+        return True
+    except OSError as e:
+        log_error(f"suppression de la prise : {e}")
+        return False
+
+
+def sd_reset(sid):
+    s = SD.get(_txt(sid, 20))
+    if s:
+        s.reset()
+        return _sd_state(s)
+    return None
+
+
 def studio_state(sid):
     s = STU.get(_txt(sid, 20))
     return _stu_state(s) if s else None
@@ -2992,8 +3050,9 @@ def voice_keep(jid, i, name):
         return ""
     if t.get("refs"):                                 # voix avec accent : on garde la version dans sa langue, qui porte l'accent
         r = t["refs"][int(i)]
-        return VX.save_voice(r, _txt(name, 60), "design", t["desc"], t["ref_text"], preview=p) if os.path.isfile(r) else ""
-    return VX.save_voice(p, _txt(name, 60), "design", t["desc"], t["text"])
+        return VX.save_voice(r, _txt(name, 60), "design", t["desc"], t["ref_text"], preview=p, accent=t.get("accent", ""),
+                             force=t.get("accent_force", "fort")) if os.path.isfile(r) else ""
+    return VX.save_voice(p, _txt(name, 60), "design", t["desc"], t["text"], accent=t.get("accent", ""), force=t.get("accent_force", "fort"))
 
 
 def voice_speech(jid):
@@ -3123,7 +3182,8 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        voice_takes, voice_keep, voice_speech, voice_mics, voice_rec, models_place,
        studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_split, studio_recent, studio_set, studio_seek, studio_export, studio_close,
        studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import,
-       sd_models, sd_pick, sd_open, sd_state, sd_set, sd_start, sd_stop, sd_save, sd_studio, sd_vocab, sd_close]
+       sd_models, sd_pick, sd_open, sd_state, sd_set, sd_start, sd_stop, sd_save, sd_studio, sd_vocab, sd_close, sd_reset,
+       studio_reset, studio_forget, rec_delete, studio_ref_pick]
 
 
 # --------------------------------------------------------------------------

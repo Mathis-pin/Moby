@@ -49,6 +49,7 @@ MIX_FIELDS = [
     _r("vreverb", "Réverbe de la voix", "Voix", 0, 100, 5, basic=True, hint="Derrière la voix : elle s'efface quand tu rappes"),
     _r("vdelay", "Écho de la voix", "Voix", 0, 100, 5, hint="Calé sur le tempo, seulement entre les phrases"),
     _r("vcomp", "Compression de la voix", "Voix", 0, 100, 5, hint="Plus haut : voix plus régulière, plus collée devant"),
+    _r("rider", "Suivi mot par mot", "Voix", 0, 100, 5, hint="Remonte les mots trop bas et redescend les trop forts avant la compression : chaque mot se comprend"),
     _r("ess", "Dé-esseur", "Voix", 0, 100, 5, hint="Adoucit les « s » et les « ch » qui sifflent"),
     _r("back_db", "Volume", "Chœurs et doubles", -8, 6, 0.5, "dB", hint="Chœurs, doubles, 2e voix enregistrées et créées", scale=1),
     _r("back_presence", "Présence", "Chœurs et doubles", 0, 100, 5),
@@ -59,7 +60,8 @@ MIX_FIELDS = [
     _r("beat_db", "Volume de la prod", "Prod", -6, 6, 0.5, "dB", True, "Par rapport au réglage automatique", scale=1),
     _r("punch", "Punch", "Prod", 0, 100, 5, basic=True, hint="Attaques de la batterie et de l'instru mises en avant"),
     _r("low_db", "Basse", "Prod", -6, 6, 0.5, "dB", hint="Volume de la piste de basse (plusieurs pistes)", scale=1),
-    _r("carve", "Place pour la voix", "Prod", 0, 100, 5, hint="La prod s'écarte un peu quand la voix est là"),
+    _r("carve", "Place pour la voix", "Prod", 0, 100, 5, basic=True,
+       hint="La prod se creuse seulement aux fréquences où la voix chante, et seulement quand elle chante : la prod garde sa force"),
     _r("width", "Largeur stéréo", "Prod", 0, 100, 5, hint="Placement gauche-droite des instruments et des chœurs"),
     _r("depth", "Profondeur des instruments", "Prod", 0, 100, 5, hint="Petite pièce autour des instruments et de la caisse claire"),
     {"key": "sound", "label": "Son visé", "group": "Ensemble", "type": "select", "options": [["auto", "Neutre"]], "basic": True,
@@ -169,6 +171,7 @@ class Session:
         self.pgen = 0                                       # numéro du dernier réglage (le morceau entier en dépend)
         self.done_gen = -1
         self.files_out = {}                                 # rendu prêt : {"orig": chemin, "moby": chemin}
+        self.ref = None                                     # morceau de référence (comparaison à volume égal)
         self.detail = []
         self.ms = 0
         self.export = None                                  # {"state", "pct", "text", "paths"}
@@ -321,7 +324,7 @@ class Session:
             S.save(po, _at(orig, LISTEN), SR, S.ENC["wav16"][1])
         S.save(pm, _at(y, LISTEN), SR, S.ENC["wav16"][1])
         old = self.files_out.get("moby")
-        self.files_out = {"orig": po, "moby": pm}
+        self.files_out = {"orig": po, "moby": pm, **({"ref": self.ref["path"]} if self.ref else {})}
         self.done_gen, self.ms = gen, int((time.time() - t0) * 1000)
         self.phase = "ready"
         self._say(100, "")
@@ -503,7 +506,39 @@ class Session:
                 "tonality": (f"{S.NOTE_NAMES[self.prep['tonality'][0]]} {'majeur' if self.prep['tonality'][1] else 'mineur'}"
                              if self.prep and self.prep.get("tonality") else ""), "resumed": bool(self.project), "auto": self.auto,
                 "video": os.path.basename(self.video) if self.video else "",
-                "render_error": self.render_error}
+                "render_error": self.render_error,
+                "alerts": [list(a) for a in (self.prep or {}).get("alerts", [])] if self.prep else [],
+                "ref": {"name": self.ref["name"], "db": self.ref["db"]} if self.ref else None}
+
+    def set_reference(self, path):
+        """Un morceau de référence, ramené au même volume que ton rendu : la comparaison est honnête (le plus fort semble
+        toujours meilleur). On garde ses 30 secondes les plus fortes, en général le refrain."""
+        x = S.load(path, SR)
+        w = min(len(x), 30 * SR)
+        a = 0
+        if len(x) > w:
+            hop = SR // 2
+            lv = 10 ** (S._level(x, hop) / 10)
+            k = max(1, w // hop)
+            a = int(np.argmax(np.convolve(lv, np.ones(k), "valid"))) * hop
+        seg = x[a:a + w].astype(np.float32)
+        target = -14.0
+        mob = self.files_out.get("moby")
+        if mob and os.path.isfile(mob):
+            t = S.loudness(S.load(mob, SR), SR)["I"]
+            if np.isfinite(t) and t > -40:
+                target = t
+        lu = S.loudness(seg, SR)["I"]
+        g = (target - lu) if np.isfinite(lu) else 0.0
+        seg = seg * 10 ** (g / 20)
+        pk = float(np.abs(seg).max())
+        if pk > 0.99:
+            seg = np.tanh(seg / pk * 1.2) / np.tanh(1.2) * 0.99      # rare : la référence était plus douce, on évite la saturation
+        out = os.path.join(self.dir, f"reference_{int(time.time())}.wav")
+        S.save(out, seg, SR, S.ENC["wav24"][1])
+        self.ref = {"name": os.path.basename(path), "db": round(float(g), 1), "path": out}
+        self.files_out = dict(self.files_out, ref=out)
+        return self.ref
 
     def start_export(self, extras=None):
         if self.export and self.export.get("state") == "running":
@@ -656,6 +691,16 @@ def recent_projects(limit=12):
             except Exception:
                 pass
     return sorted(out, key=lambda p: -p["saved"])[:limit]
+
+
+def forget_project(pid):
+    """Oublie un projet : ses réglages, ses zones et ses découpes (les fichiers ne sont pas touchés)."""
+    p = os.path.join(PROJECTS, re.sub(r"[^0-9a-f]", "", str(pid))[:40] + ".json")
+    try:
+        os.remove(p)
+        return True
+    except OSError:
+        return False
 
 
 def open_session(files, roles=None, video=None):

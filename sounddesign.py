@@ -572,6 +572,7 @@ class Session:
     def _analyse(self):
         try:
             self.plan = analyse(self.video, self._say)
+            self.plan0 = json.loads(json.dumps(self.plan))      # les propositions de départ, pour « Recommencer à zéro »
             self.phase, self.text = "plan", ""
         except Exception as e:
             O.log_error(f"Sound design, analyse : {e!r}")
@@ -600,6 +601,13 @@ class Session:
         for k, v in OPTIONS.items():
             if k in o:
                 self.plan["options"][k] = float(o[k]) if isinstance(v, float) else bool(o[k])
+
+    def reset(self):
+        """Revient aux propositions de l'analyse ; le son créé est oublié (les sons déjà inventés restent en mémoire)."""
+        if self.phase == "generate" or not getattr(self, "plan0", None):
+            return
+        self.plan = json.loads(json.dumps(self.plan0))
+        self.result, self.saved, self.phase, self.error, self.text = None, None, "plan", "", ""
 
     def start(self):
         if self.phase in ("generate", "analyse") or not self.plan:

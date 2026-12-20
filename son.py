@@ -62,6 +62,7 @@ ENC = {"wav24": (".wav", ["-c:a", "pcm_s24le"]), "wav16": (".wav", ["-c:a", "pcm
 
 def save(path, x, sr, args, out_sr=None):
     """Écrit le son ; en 16 bits, un bruit de dispersion (dither) évite la distorsion des passages très doux."""
+    x = np.nan_to_num(np.asarray(x, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)   # une valeur invalide fait planter l'encodeur MP3
     if "pcm_s16le" in args:
         rng = np.random.default_rng(7)
         x = x + (rng.random(x.shape, dtype=np.float32) - rng.random(x.shape, dtype=np.float32)) / 32768.0
@@ -1561,7 +1562,7 @@ MIX_DEFAULTS = {
     "back_db": 0.0, "back_air": 0.4, "back_presence": 0.2, "back_reverb": 0.35, "back_width": 0.7, "back_comp": 0.5,
     "integ": 0.4,
     # prod
-    "beat_db": 0.0, "punch": 0.7, "carve": 0.5, "width": 0.5, "depth": 0.2, "low_db": 0.0,
+    "rider": 0.6, "beat_db": 0.0, "punch": 0.7, "carve": 0.5, "width": 0.5, "depth": 0.2, "low_db": 0.0,
     # ensemble
     "glue": 0.5, "warmth": 0.5, "tone": 0.7, "sound": "auto",
     # préparation (changer ces trois-là refait le nettoyage des voix)
@@ -1663,6 +1664,105 @@ def _presence(g):
     return _bell(3200.0, g, 1.1) if abs(g) > 0.05 else np.zeros_like(GRID)
 
 
+def vocal_rider(x, sr, amount, rng=6.0):
+    """Suiveur de voix, mot par mot (comme un ingé son qui pousse et tire le fader) : les mots trop bas remontent,
+    les trop forts redescendent, avant la compression. La voix reste lisible sans être écrasée."""
+    if amount <= 0 or len(x) < sr:
+        return x, 0.0
+    hop = sr // 100
+    lv = _level(x, hop)
+    act = lv > _top(lv, 95) - 24
+    if act.sum() < 30:
+        return x, 0.0
+    k = 30                                              # 300 ms : l'échelle d'un mot
+    p = np.convolve(np.where(act, 10 ** (lv / 10), 0.0), np.ones(k), "same")
+    c = np.convolve(act.astype(float), np.ones(k), "same")
+    sm = 10 * np.log10(p / np.maximum(c, 1) + EPS)
+    target = float(np.median(sm[act]))
+    g = np.clip(target - sm, -rng, rng) * amount
+    g[~act] = np.nan                                    # entre les mots : on garde le dernier réglage (le souffle ne remonte pas)
+    idx = np.where(~np.isnan(g), np.arange(len(g)), 0)
+    np.maximum.accumulate(idx, out=idx)
+    g = np.nan_to_num(g[idx], nan=0.0)
+    g = np.convolve(g, np.ones(15) / 15, "same")        # 150 ms : pas de pompage
+    y = x * (10 ** (_expand(g, hop, len(x)) / 20))[:, None]
+    return y.astype(np.float32), float(np.mean(np.abs(g[act])))
+
+
+def spectral_space(beat, lead, sr, amount, max_db=7.0):
+    """La place pour la voix, fréquence par fréquence (comme Trackspacer / Soothe en sidechain) : la prod ne se creuse
+    qu'aux fréquences où la voix chante vraiment, et seulement pendant qu'elle chante. Le reste de la prod garde toute
+    sa force, au lieu d'un creux fixe dans les médiums."""
+    if amount <= 0:
+        return beat, 0.0
+    N, H = 2048, 512
+    n = len(beat)
+    win = np.hanning(N).astype(np.float32)
+    B = np.pad(beat, ((N, N + H), (0, 0)))
+    L = np.pad(lead.mean(axis=1), (N, N + H))
+    frames = (len(B) - N) // H
+    idx = np.arange(N)[None, :] + H * np.arange(frames)[:, None]
+    f = np.fft.rfftfreq(N, 1 / sr)
+    edges = 150 * 2 ** (np.arange(0, 19) / 3)          # tiers d'octave de 150 Hz à 10 kHz
+    nb = len(edges) - 1
+    band = np.clip(np.searchsorted(edges, f) - 1, 0, nb - 1)
+    inside = (f >= edges[0]) & (f < edges[-1])
+    M = np.zeros((len(f), nb), np.float32)              # fréquence → bande
+    M[np.flatnonzero(inside), band[inside]] = 1.0
+    Xb = np.fft.rfft(B[idx] * win[None, :, None], axis=1)            # (trames, fréquences, 2)
+    Xl = np.fft.rfft(L[idx] * win[None, :], axis=1)
+    eb = ((np.abs(Xb) ** 2).mean(axis=2)) @ M
+    el = (np.abs(Xl) ** 2) @ M
+    d = 10 * np.log10(el + 1e-12) - 10 * np.log10(eb + 1e-12)
+    g = np.clip((d + 6) * 0.6, 0, max_db) * amount      # la voix dépasse la prod (− 6 dB) dans la bande : on lui fait de la place
+    dt = H / sr
+    a, r = math.exp(-dt / 0.01), math.exp(-dt / 0.15)
+    for t in range(1, frames):                          # attaque 10 ms, retour 150 ms
+        up = g[t] > g[t - 1]
+        g[t] = np.where(up, a * g[t - 1] + (1 - a) * g[t], r * g[t - 1] + (1 - r) * g[t])
+    g = np.roll(g, 1, 1) * 0.25 + g * 0.5 + np.roll(g, -1, 1) * 0.25
+    G = np.ones((frames, len(f)), np.float32)
+    G[:, inside] = 10 ** (-g[:, band[inside]] / 20)
+    y = np.fft.irfft(Xb * G[:, :, None], N, axis=1) * win[None, :, None]
+    out = np.zeros_like(B)
+    norm = np.zeros(len(B), np.float32)
+    for t in range(frames):
+        out[t * H:t * H + N] += y[t]
+        norm[t * H:t * H + N] += win ** 2
+    out = out / np.maximum(norm, 1e-3)[:, None]
+    return out[N:N + n].astype(np.float32), float(np.percentile(g.max(axis=1), 95))
+
+
+def mix_alerts(out, sr, lead=None, beat=None):
+    """Ce qu'un ingé son te signalerait en écoutant ce passage."""
+    al = []
+    pk = float(peaks4(out).max()) if len(out) else 0.0
+    if pk >= 0.999:
+        al.append(("bad", "Ça sature : des crêtes touchent le maximum. Baisse un peu le volume des pistes ou le « Fort » du master."))
+    m = out.mean(axis=1)
+    s = (out[:, 0] - out[:, 1]) / 2
+    em, es = float((m ** 2).mean()), float((s ** 2).mean())
+    if em > 0:
+        corr = float(np.corrcoef(out[::7, 0], out[::7, 1])[0, 1]) if np.std(out[:, 0]) > 0 and np.std(out[:, 1]) > 0 else 1.0
+        if corr < 0.15 and es > em * 0.6:
+            al.append(("warn", "Stéréo très large : sur un téléphone ou une enceinte mono, certains sons vont presque disparaître. Baisse un peu la largeur."))
+        low = conv(m, low_fir(120, sr), 1024)
+        ratio = 10 * np.log10(float((low ** 2).mean()) / em + EPS)
+        if ratio > -2.5:
+            al.append(("warn", "Beaucoup de grave : le mix risque de sonner boueux sur de petites enceintes. Baisse un peu « Basse » ou « Grave »."))
+        elif ratio < -16:
+            al.append(("info", "Peu de grave : le mix peut manquer de corps sur un bon système. Monte un peu « Basse »."))
+    if lead is not None and beat is not None and np.abs(lead).max() > 0 and np.abs(beat).max() > 0:
+        ll, lb = loudness(lead, sr)["I"], loudness(beat, sr)["I"]
+        if np.isfinite(ll) and np.isfinite(lb):
+            d = ll - lb
+            if d < -4:
+                al.append(("warn", f"La voix est {abs(d):.0f} dB sous la prod : on risque de ne pas comprendre les paroles."))
+            elif d > 7:
+                al.append(("info", f"La voix est {d:.0f} dB au-dessus de la prod : elle peut sembler posée « à côté » de l'instru."))
+    return al
+
+
 def _track_fx(q, role, P, sr, a0, b):
     """Le traitement propre à une piste (air, présence, « s », compression) sur le passage a0:b."""
     x = q["x"][a0:b]
@@ -1680,6 +1780,10 @@ def _track_fx(q, role, P, sr, a0, b):
             x = apply_eq(x, sr, pc, pc)
             done.append(f"présence +{_n(pg)} dB")
         x, ds = deess(x, sr, P["ess"])
+    if role == "lead" and P.get("rider", 0) > 0:
+        x, rg = vocal_rider(x, sr, P["rider"])
+        if rg > 0.3:
+            done.append(f"suivi mot par mot (±{_n(rg)} dB)")
     if role == "lead":
         # deux compresseurs qui travaillent peu chacun (un rapide puis un lent), et une copie très compressée dessous
         c = P["vcomp"]
@@ -1721,7 +1825,7 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
         tq = TR.get(q["name"]) if isinstance(TR.get(q["name"]), dict) else {}
         if tq.get("mute") or (solo and q["name"] not in solo):
             continue
-        own = {"lead": ("air", "presence", "ess", "vcomp"), "back": ("back_air", "back_presence", "ess", "back_comp")}.get(q["role"], ("glue",))
+        own = {"lead": ("air", "presence", "ess", "vcomp", "rider"), "back": ("back_air", "back_presence", "ess", "back_comp")}.get(q["role"], ("glue",))
         ck = (a0, b, q["role"]) + tuple(round(float(P[kk]), 4) for kk in own)
         hit = cache.get(q["name"])
         if hit and hit[0] == ck:
@@ -1820,13 +1924,15 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
         lv = _level(buses["lead"], hop)
         lead_act = np.clip((lv - (_top(lv, 95) - 22)) / 10, 0, 1)
     if lead_act is not None and carve > 0:
-        say(82, "De la place pour la voix…")
-        duck = _expand(_follow(lead_act * 5.0 * carve, 0.015, 0.25, hop / sr), hop, n)
-        g = 10 ** (-duck / 20)[:, None]
+        say(82, "De la place pour la voix, fréquence par fréquence…")
+        vox = buses["lead"] + (buses["back"] * 0.5 if "back" in buses else 0)
+        cut = 0.0
         for r in ("inst", "beat", "fx", "drums"):
             if r in buses:
-                bb = split_bands(buses[r], sr, (1000.0, 5000.0))
-                buses[r] = bb[0] + bb[1] * (g if r != "drums" else np.sqrt(g)) + bb[2]
+                buses[r], c = spectral_space(buses[r], vox, sr, carve * (0.5 if r == "drums" else 1.0))
+                cut = max(cut, c)
+        if cut > 0.5:
+            detail.append(["Prod", "—", "—", "—", f"place pour la voix aux fréquences où elle chante (jusqu'à −{_n(cut)} dB, seulement quand elle est là)"])
     if "bass" in buses and "drums" in buses and carve > 0:
         low = conv(buses["drums"], low_fir(120, sr), 1024)
         lv = _level(low, hop)
@@ -1868,6 +1974,9 @@ def mix_render(prep, P=None, a=0, b=None, say=None, pre=2.0):
         out, _ = compress(out, sr, 1 + 0.5 * P["glue"], att=0.03, rel=0.25)
     if P["warmth"] > 0:
         out = warm(out, 3.0 * P["warmth"])
+    beat_sum = sum(buses[r] for r in ("beat", "drums", "bass", "inst") if r in buses)
+    prep["alerts"] = mix_alerts(out[a - a0:], sr, buses["lead"][a - a0:] if "lead" in buses else None,
+                                beat_sum[a - a0:] if not isinstance(beat_sum, int) else None)
     out = out[a - a0:]
     out = out * (10 ** (-6 / 20) / max(EPS, float(peaks4(out).max())))     # marge de 6 dB : prêt pour le mastering
     return out.astype(np.float32), detail

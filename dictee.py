@@ -194,6 +194,7 @@ class Engine:
                 self.port = s.getsockname()[1]
             self.proc = subprocess.Popen(self.cmd(), cwd=os.path.dirname(self.exe()), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                          stderr=subprocess.DEVNULL, creationflags=O.NO_WINDOW)
+            O.bind_child(self.proc)                     # fermé par Windows si Moby se ferme ou plante
             threading.Thread(target=self._wait, args=(self.proc, self.port), daemon=True).start()
 
     def cmd(self):

@@ -789,6 +789,7 @@ PAGES.upscale = (root) => {
   function drawVids() {
     vidList.textContent = "";
     chosen.textContent = U.path ? "Vidéo : " + U.name + (U.info ? " · " + U.info : "") : "Choisis une vidéo dans la liste ou sur ton ordinateur.";
+    if (U.path) chosen.appendChild(btn("Retirer", {cls: "sm ghost", icon: "cancel"}, () => { U.path = ""; U.name = ""; U.info = ""; drawVids(); }));
     const all = vids.slice();
     if (U.path && !all.some((v) => v.path === U.path)) all.unshift({path: U.path, name: U.name, size: ""});
     if (!all.length) vidList.appendChild(el("div", {class: "empty", text: "Aucune vidéo téléchargée pour l'instant."}));
@@ -1230,7 +1231,12 @@ PAGES.tool = (root, tid) => {
         tools.append(btn("", {cls: "sm iconbtn ghost", icon: "up", title: "Monter", disabled: i === 0}, () => { S.files.splice(i - 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }),
           btn("", {cls: "sm iconbtn ghost", icon: "down", title: "Descendre", disabled: i === S.files.length - 1}, () => { S.files.splice(i + 1, 0, S.files.splice(i, 1)[0]); drawFiles(); preview(); }));
       }
-      tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawFiles(); inspect(); preview(); if (t.fields.some((f) => f.type === "tracks")) drawFields(); }));
+      const drop1 = () => { S.files.splice(S.files.indexOf(p), 1); drawFiles(); inspect(); preview(); if (t.fields.some((f) => f.type === "tracks")) drawFields(); };
+      if (/^Prise de voix [\d\- .]+\.wav$/.test(name)) tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer cette prise"}, async () => {
+        if (!confirmBox("Supprimer cette prise de voix ? Le fichier est effacé.")) return;
+        await call("rec_delete", p); toast("Prise supprimée."); drop1();
+      }));
+      tools.appendChild(btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer de la liste"}, drop1));
       const row = el("div", {class: "li" + (i === S.sel && t.has_inspect && S.files.length > 1 ? " sel" : ""), title: p}, b,
         el("div", {class: "grow"}, el("b", {text: (ordered && S.files.length > 1 ? `${i + 1}. ` : "") + name}),
           el("span", {text: isFolder ? p : (FINFO[p] || "Lecture…")})), tools);
@@ -2082,7 +2088,11 @@ PAGES.record = (root) => {
     if (ST && ST.rec.on) {
       const r = await call("rec_stop");
       if (r && r.ok) { last.textContent = ""; last.appendChild(el("div", {class: "result"}, el("b", {text: r.name}),
-        el("div", {class: "row"}, btn("Afficher", {cls: "sm", icon: "folder"}, () => call("reveal", r.path))))); }
+        el("div", {class: "row"}, btn("Afficher", {cls: "sm", icon: "folder"}, () => call("reveal", r.path)),
+          btn("Supprimer", {cls: "sm ghost", icon: "trash"}, async () => {
+            if (!confirmBox("Supprimer cet enregistrement ? La vidéo est effacée.")) return;
+            if (await call("rec_delete", r.path)) { last.textContent = ""; toast("Enregistrement supprimé."); } else toast("Suppression impossible.", true);
+          })))); }
       else toast((r && r.text) || "Erreur", true);
     } else {
       const r = await call("rec_start", R.fps, R.mic, R.hide); if (!r || !r.ok) toast((r && r.text) || "Démarrage impossible", true);
@@ -2222,7 +2232,8 @@ function recorder(onDone, text) {
   function reset() { on = false; clearInterval(t); box.classList.remove("recon"); b.lastChild.textContent = "Enregistrer"; b.classList.remove("recbtn"); lv.firstChild.style.width = "0"; }
   box.leave = () => { if (on) { reset(); call("voice_rec", "cancel"); } };
   call("voice_mics").then((m) => { if (m && m.length) { if (!m.includes(mic)) mic = m[0]; mics.appendChild(select(m.map((x) => [x, x]), mic, (v) => { mic = SAVED.mic = v; })); } else mics.appendChild(el("span", {class: "muted", text: "Aucun micro trouvé."})); });
-  if (text) box.appendChild(el("div", {class: "readme"}, el("span", {class: "muted small", text: "À lire à voix haute, en y mettant de l'intention (ou dis ce que tu veux) :"}), el("p", {text})));
+  if (text) box.appendChild(el("div", {class: "readme"}, el("span", {class: "muted small", text: "À lire à voix haute, en y mettant de l'intention (ou dis ce que tu veux) :"}),
+    el("p", {text, style: text.includes("\n") ? "white-space:pre-line;max-height:260px;overflow:auto" : ""})));
   box.append(field("Micro", mics), el("div", {class: "row", style: "flex-wrap:nowrap"}, b, lv, secs));
   return box;
 }
@@ -2334,18 +2345,36 @@ PAGES.voice = (root) => {
 /* ---------------------------------------------------------------- Mes voix */
 PAGES.voices = (root) => {
   const V = BOOT.voice, S = SAVED.voices || (SAVED.voices = {tab: "design", o: {sample: V.sample}, job: null, shown: null, clone: {name: "", clean: false, consent: false}, file: null});
+  if (S.clone.learn === undefined) S.clone.learn = true;
+  if (S.target === undefined) S.target = "";
+  let clones = [], tgtBox = null;
   root.appendChild(pageHead("audio", "Mes voix", "Décris une voix imaginaire, ou clone la tienne. Elles restent sur ton ordinateur.", "mic", el("div", {class: "row"}, btn("Voix off", {cls: "sm", icon: "mic"}, () => go("voice")), btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio")))));
   const needs = needsBanner("voice_clone"); root.appendChild(needs);
   const list = el("div", {class: "col", style: "gap:8px"}), make = el("div", {class: "col", style: "gap:16px"}), jobBox = el("div", {class: "tasks"}), takes = el("div", {class: "col", style: "gap:10px"});
   let rec = null;
+  const learnBtn = (v) => {
+    const pick = async () => { const p = await call("tool_pick", "voice_train"); if (p && p.length) run("voice_train", p, {voice: v.id}); };
+    if (v.learned) return btn("Ajouter", {cls: "sm ghost", icon: "plus", title: "Ajouter des enregistrements : elle réapprend avec tout"}, pick);
+    if (v.source_secs >= V.learn_min) return btn("Apprendre", {cls: "sm", icon: "spark", title: "Lui apprendre ta façon de parler (quelques minutes)"}, () => run("voice_train", [], {voice: v.id}));
+    return btn("Apprendre", {cls: "sm ghost", icon: "spark", title: `Ajoute des enregistrements (au moins ${V.learn_min / 60} min de parole, idéal 3 à 10 min) pour qu'elle apprenne ta façon de parler`}, pick);
+  };
+  const fillTarget = () => {
+    if (!tgtBox) return;
+    tgtBox.textContent = "";
+    if (!clones.length) { S.target = ""; return; }
+    if (S.target && !clones.some((v) => v.id === S.target)) S.target = "";
+    tgtBox.appendChild(field("Pour", select([["", "Une nouvelle voix"]].concat(clones.map((v) => [v.id, "Ajouter à « " + v.name + " » (elle réapprend)"])), S.target, (x) => { S.target = x; draw(); })));
+  };
   async function load() {
     const vs = await call("voice_list") || [];
+    clones = vs.filter((v) => v.kind === "clone"); fillTarget();
     list.textContent = "";
     if (!vs.length) list.appendChild(el("div", {class: "empty", text: "Aucune voix pour l'instant."}));
     for (const v of vs) {
       const n = el("input", {class: "input sm vname", value: v.name, maxlength: 40, "aria-label": "Nom de la voix"});
       n.addEventListener("change", async () => { if (!await call("voice_rename", v.id, n.value)) n.value = v.name; else toast("Voix renommée."); });
-      list.appendChild(el("div", {class: "vcard"}, playBtn(v.url), el("div", {class: "grow"}, n, el("span", {text: v.kind === "clone" ? "Voix clonée" + (v.info ? " · " + v.info : "") : v.desc || "Voix créée"})),
+      list.appendChild(el("div", {class: "vcard"}, playBtn(v.url), el("div", {class: "grow"}, n, el("span", {text: v.kind === "clone" ? (v.learned ? "Voix apprise · " + clock(v.learn_secs) + " de parole" : "Voix clonée" + (v.info ? " · " + v.info : "")) : v.desc || "Voix créée"})),
+        v.kind === "clone" ? learnBtn(v) : null,
         btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer cette voix"}, async () => { if (confirmBox(`Supprimer la voix « ${v.name} » ?`)) { stopSound(); await call("voice_delete", v.id); load(); } })));
     }
   }
@@ -2370,12 +2399,33 @@ PAGES.voices = (root) => {
       return;
     }
     const fileT = el("div");
-    const showFile = () => { fileT.textContent = ""; if (S.file) fileT.appendChild(el("div", {class: "row"}, S.file.url ? playBtn(S.file.url) : null, el("b", {class: "grow", text: S.file.name, style: "word-break:break-all"}), el("span", {class: "muted small", text: S.file.secs ? clock(S.file.secs) : ""}))); };
-    if (S.tab === "rec") { rec = recorder((r) => { S.file = r; showFile(); if (r.secs < 8) toast("C'est un peu court : 10 à 20 secondes donnent une meilleure ressemblance."); }, V.read); make.appendChild(rec); }
-    else make.append(el("p", {class: "muted", style: "margin:0", text: "Un son ou une vidéo où une seule personne parle, sans musique. Moby choisit tout seul le meilleur passage (10 à 20 secondes)."}),
+    const showFile = () => {
+      fileT.textContent = "";
+      if (!S.file) return;
+      const isRec = /^Prise de voix /.test(S.file.name || "");
+      const del = btn("", {cls: "sm iconbtn ghost", icon: "trash", title: isRec ? "Supprimer cette prise" : "Retirer ce fichier"}, async () => {
+        stopSound();
+        if (isRec) { if (!confirmBox("Supprimer cette prise de voix ? Le fichier est effacé.")) return; await call("rec_delete", S.file.path); toast("Prise supprimée."); }
+        S.file = null; showFile();
+      });
+      fileT.appendChild(el("div", {class: "row"}, S.file.url ? playBtn(S.file.url) : null, el("b", {class: "grow", text: S.file.name, style: "word-break:break-all"}),
+        el("span", {class: "muted small", text: S.file.secs ? clock(S.file.secs) : ""}), del));
+    };
+    if (S.tab === "rec") {
+      make.appendChild(el("p", {class: "muted", style: "margin:0", text: "Plus tu parles, plus elle te ressemble : avec 3 à 10 minutes (lis le texte en changeant de ton, puis parle librement), Moby apprend ta façon de parler, pas seulement ton timbre."}));
+      rec = recorder((r) => { S.file = r; showFile(); if (r.secs < 8) toast("C'est un peu court : 10 à 20 secondes au minimum."); else if (r.secs < V.learn_min) toast(`Pour qu'elle apprenne ta façon de parler, il faut au moins ${V.learn_min / 60} minute (idéal : 3 à 10 minutes).`); }, V.read_long || V.read); make.appendChild(rec);
+    }
+    else make.append(el("p", {class: "muted", style: "margin:0", text: "Un son ou une vidéo où une seule personne parle, sans musique. Courts (10 à 20 s) : Moby imite le timbre. Longs (3 à 10 minutes, plusieurs fichiers possibles) : il apprend aussi la façon de parler."}),
       el("div", {class: "row"}, btn("Choisir un fichier…", {cls: "", icon: "folder"}, async () => { const p = await call("tool_pick", "voice_clone"); if (p && p.length) { S.file = {path: p[0], name: p[0].split(/[\\/]/).pop()}; showFile(); } })));
+    tgtBox = el("div"); fillTarget();
+    if (S.target) {
+      make.append(fileT, tgtBox, el("div", {class: "row"}, btn("Ajouter et réapprendre", {cls: "primary", icon: "spark"}, () => S.file ? run("voice_train", [S.file.path], {voice: S.target}) : toast(S.tab === "rec" ? "Enregistre-toi d'abord." : "Choisis d'abord un fichier.", true))));
+      showFile();
+      return;
+    }
     const n = el("input", {class: "input", placeholder: "Ma voix", maxlength: 40, value: S.clone.name}); n.addEventListener("input", () => { S.clone.name = n.value; });
-    make.append(fileT, field("Nom de la voix", n), toggle("Nettoyer le bruit de fond", S.clone.clean, (v) => { S.clone.clean = v; }),
+    make.append(fileT, tgtBox, field("Nom de la voix", n), toggle("Nettoyer le bruit de fond", S.clone.clean, (v) => { S.clone.clean = v; }),
+      toggle("Apprendre aussi ma façon de parler (si au moins 1 minute de parole)", S.clone.learn, (v) => { S.clone.learn = v; }),
       toggle("C'est ma voix, ou la personne est d'accord", S.clone.consent, (v) => { S.clone.consent = v; }),
       el("div", {class: "row"}, btn("Créer la voix", {cls: "primary", icon: "check"}, () => S.file ? run("voice_clone", [S.file.path], S.clone) : toast(S.tab === "rec" ? "Enregistre-toi d'abord." : "Choisis d'abord un fichier.", true))));
     showFile();
@@ -2397,7 +2447,7 @@ PAGES.voices = (root) => {
     update: (st) => {
       needs.refresh();
       jobBox.textContent = "";
-      for (const x of st.tasks.filter((t) => ["voice_design", "voice_clone"].includes(t.tool) && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
+      for (const x of st.tasks.filter((t) => ["voice_design", "voice_clone", "voice_train"].includes(t.tool) && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
       const cur = S.job && st.tasks.find((x) => x.job === S.job);
       if (cur && cur.state !== S.shown && ["done", "error", "cancelled"].includes(cur.state)) { S.shown = cur.state; if (cur.state === "done") { if (cur.tool === "voice_design") showTakes(S.job); else { toast(cur.status); S.file = null; draw(); load(); } } }
     }};
@@ -2413,7 +2463,7 @@ PAGES.studio = (root) => {
     "wave", btn("Audio", {cls: "sm ghost", icon: "back"}, () => go("fam:audio"))));
   const body = el("div", {class: "col", style: "gap:18px"});
   root.appendChild(body);
-  let poll = null, A = null, last = null, alive = true, pend = null, pendT = null;
+  let poll = null, A = null, last = null, alive = true, pend = null, pendT = null, R = null;
 
   // ---------------------------------------------------------------- 1. choisir les pistes
   function drawPick() {
@@ -2449,7 +2499,13 @@ PAGES.studio = (root) => {
       recent.appendChild(el("h2", {text: "Reprendre un projet"}));
       for (const p of list) recent.appendChild(el("div", {class: "track"}, el("div", null, el("b", {text: p.name}),
         el("div", {class: "muted small", text: `${p.n} fichier${p.n > 1 ? "s" : ""} · ${new Date(p.saved * 1000).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"})}`})),
-        btn("Rouvrir", {cls: "sm"}, () => { S.files = p.files.slice(); S.roles = Object.assign({}, p.roles); S.video = p.video || null; openSession(); })));
+        el("div", {class: "row", style: "gap:4px;flex-wrap:nowrap"},
+          btn("Rouvrir", {cls: "sm"}, () => { S.files = p.files.slice(); S.roles = Object.assign({}, p.roles); S.video = p.video || null; openSession(); }),
+          btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Oublier ce projet (les fichiers ne sont pas touchés)"}, async (e) => {
+            if (!confirmBox(`Oublier le projet « ${p.name} » ? Ses réglages sont effacés, tes fichiers ne sont pas touchés.`)) return;
+            await call("studio_forget", p.id); e.target.closest(".track").remove();
+            if (!recent.querySelector(".track")) recCard.classList.add("hidden");
+          }))));
     });
     body.append(el("div", {class: "col", style: "gap:8px"}, drop, el("div", {class: "row"}, dirB, el("span", {class: "muted small", text: "sous-dossiers compris"}))),
       el("div", {class: "card col", style: "gap:10px"}, el("div", {class: "row"}, el("h2", {text: "Pistes"}), el("div", {class: "spacer"}),
@@ -2475,7 +2531,26 @@ PAGES.studio = (root) => {
     const prog = el("div", {class: "card col", style: "gap:10px"});
     const status = el("span", {class: "muted small"});
     const playB = btn("", {cls: "primary iconbtn", icon: "resume", title: "Lecture (barre d'espace)"}, () => S.playing ? pause() : play());
-    const ab = seg([["orig", S.kind === "mix" ? "Pistes brutes" : "Original"], ["moby", "Moby"]], S.ab, (v) => { S.ab = v; vol(); });
+    const abBox = el("span");
+    const drawAb = () => {
+      abBox.textContent = "";
+      const opts = [["orig", S.kind === "mix" ? "Pistes brutes" : "Original"], ["moby", "Moby"]].concat(S.ref ? [["ref", "Référence"]] : []);
+      if (S.ab === "ref" && !S.ref) S.ab = "moby";
+      abBox.appendChild(seg(opts, S.ab, (v) => { S.ab = v; vol(); }));
+    };
+    drawAb();
+    const ab = abBox;
+    const refB = btn(S.ref ? "Changer la référence" : "Référence…", {cls: "sm ghost", icon: "speaker", title: "Compare ton morceau à un titre que tu aimes, ramené au même volume (sinon le plus fort semble toujours meilleur)"}, async () => {
+      const r = await call("studio_ref_pick", S.sid);
+      if (!r) return;
+      if (r.error) return toast(r.error, true);
+      if (R) R.pause();
+      R = new Audio(r.url); R.loop = true; S.ref = r; S.ab = "ref"; drawAb(); vol();
+      refB.lastChild.textContent = "Changer la référence";
+      toast(`Référence : ${r.name}, ${r.db >= 0 ? "montée" : "baissée"} de ${Math.abs(r.db).toFixed(1).replace(".", ",")} dB pour être au même volume que ton rendu.`);
+    });
+    if (S.ref && S.ref.url && !R) { R = new Audio(S.ref.url); R.loop = true; }
+    const alertBox = el("div", {class: "col", style: "gap:6px"});
     const tl = timeline();
     const fullInfo = el("span", {class: "muted small"});
     const pos = el("div", {class: "muted small", style: "font-variant-numeric:tabular-nums;min-width:96px;text-align:right"});
@@ -2484,7 +2559,7 @@ PAGES.studio = (root) => {
       btn("", {cls: "sm iconbtn ghost", icon: "plus", title: "Zoomer (Ctrl + molette)"}, () => tl.zoom(1 / 1.6)),
       btn("Tout le morceau", {cls: "sm ghost"}, () => tl.view(0, S.dur)), fullInfo);
     const player = el("div", {class: "card col", style: "gap:10px"},
-      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, pos, el("div", {class: "spacer"}), status),
+      el("div", {class: "row", style: "gap:12px;flex-wrap:nowrap"}, playB, ab, refB, pos, el("div", {class: "spacer"}), status),
       tl.el, el("div", {class: "row", style: "gap:10px"}, zoomRow, el("div", {class: "spacer"}),
         el("span", {class: "muted small", text: "Clique pour écouter depuis là · glisse sur une voix pour y poser un double ou un effet · Ctrl + molette : zoom · Maj + molette : défiler"})));
     const regBox = el("div", {class: "col", style: "gap:8px"});
@@ -2501,16 +2576,26 @@ PAGES.studio = (root) => {
     const expBox = el("div", {class: "col", style: "gap:8px"});
     const detailBox = el("div");
     const otherB = btn("Autres fichiers", {cls: "sm ghost", icon: "folder"}, () => { stopAudio(); call("studio_close"); S.sid = null; drawPick(); });
-    body.append(prog, player,
+    const zeroB = btn("Recommencer à zéro", {cls: "sm ghost", icon: "undo"}, async () => {
+      if (!confirmBox("Tout recommencer à zéro ? Les réglages, les doubles et effets posés, et les découpes sont oubliés. Tes fichiers ne sont pas touchés.")) return;
+      stopAudio();
+      body.textContent = "";
+      body.appendChild(el("div", {class: "card row muted", style: "gap:10px"}, el("span", {class: "spin"}), el("span", {text: "On repart de zéro…"})));
+      const r = await call("studio_reset", S.sid);
+      if (!r || r.error) { toast((r && r.error) || "Impossible de recommencer.", true); S.sid = null; drawPick(); return; }
+      S.sid = r.id; S.fields = r.fields; S.kind = r.kind; S.extras = [];
+      drawStudio(r); toast("C'est reparti de zéro.");
+    });
+    body.append(prog, player, alertBox,
       regCard,
       el("div", {class: "card col", style: "gap:14px"}, el("div", {class: "row"}, el("h2", {text: "Réglages"}), el("div", {class: "spacer"}),
         el("span", {class: "muted small", text: "Tout est réglé automatiquement. Déplie un groupe pour l'ajuster ; double-clic sur un curseur pour le remettre en auto."}), autoB), fieldsBox),
       el("div", {class: "card col", style: "gap:12px"}, el("h2", {text: "Mes réglages"}), presetsBox),
-      el("div", {class: "card col", style: "gap:12px"}, el("div", {class: "row"}, el("h2", {text: "Enregistrer"}), el("div", {class: "spacer"}), otherB),
+      el("div", {class: "card col", style: "gap:12px"}, el("div", {class: "row"}, el("h2", {text: "Enregistrer"}), el("div", {class: "spacer"}), zeroB, otherB),
         el("p", {class: "muted small", style: "margin:0", text: "Écrit le morceau entier en WAV 24 bits à côté de tes fichiers (le mix, et le master s'il est activé). Tu peux continuer à régler et réenregistrer : rien n'est écrasé."}),
         el("div", {class: "muted small", text: "En plus du mix et du master :"}), extrasBox, el("div", {class: "row"}, saveB), expBox),
       detailBox);
-    ui = {prog, status, playB, tl, pos, fullInfo, fieldsBox, presetsBox, expBox, detailBox, saveB, regBox, trackBox};
+    ui = {prog, status, playB, tl, pos, fullInfo, fieldsBox, presetsBox, expBox, detailBox, saveB, regBox, trackBox, alertBox};
     S.tracksInfo = st.tracks || []; S.fx = st.fx_kinds || []; S.roleOpts = st.roles || ROLES;
     S.auto = Object.assign({_sid: S.sid}, st.auto || st.values);
     if (st.resumed && !S.resumedShown) { S.resumedShown = S.sid; toast("Projet repris : tes réglages, doubles et découpages de la dernière fois sont là."); }
@@ -2665,11 +2750,15 @@ PAGES.studio = (root) => {
 
   // ---------------------------------------------------------------- lecture en boucle, sans coupure quand le rendu change
   // ---------------------------------------------------------------- lecture : morceau entier si prêt, sinon le passage en boucle
-  function stopAudio() { S.playing = false; if (A) { A.o.pause(); A.m.pause(); } A = null; last = null; }
-  function vol() { if (!A) return; A.o.volume = S.ab === "orig" ? 1 : 0; A.m.volume = S.ab === "moby" ? 1 : 0; }
+  function stopAudio() { S.playing = false; if (A) { A.o.pause(); A.m.pause(); } if (R) R.pause(); A = null; last = null; }
+  // référence : un autre morceau, au même volume que ton rendu ; elle joue à la place (son refrain), le Studio reste en pause dessous
+  function vol() {
+    if (!A) return; A.o.volume = S.ab === "orig" ? 1 : 0; A.m.volume = S.ab === "moby" ? 1 : 0;
+    if (R) { if (S.ab === "ref" && S.playing) { A.o.volume = A.m.volume = 0; R.play().catch(() => {}); } else R.pause(); }
+  }
   function now() { if (!A) return S.cursor || 0; return (A.full ? 0 : A.seg0) + A.m.currentTime; }
   function play() { if (!A) return; stopSound(); S.playing = true; A.o.currentTime = A.m.currentTime; A.o.play().catch(() => {}); A.m.play().catch(() => {}); vol(); playIcon(ui.playB, true); }
-  function pause() { S.cursor = now(); S.playing = false; if (A) { A.o.pause(); A.m.pause(); } playIcon(ui.playB, false); }
+  function pause() { S.cursor = now(); S.playing = false; if (A) { A.o.pause(); A.m.pause(); } if (R) R.pause(); playIcon(ui.playB, false); }
   function sources(st) {
     const u = st.urls || {};
     if (st.full && st.full.ready && u.full_moby) return {full: true, o: u.full_orig, m: u.full_moby, seg0: 0, len: st.dur};
@@ -2740,12 +2829,39 @@ PAGES.studio = (root) => {
         const row = el("div", {class: "tl-row" + (isVoice ? " voice" : "") + (S.kind === "mix" && q().mute ? " off" : "")}, name, cv);
         lanesBox.appendChild(row);
         lanes.push({t, cv, v: [], isVoice});
-        cv.addEventListener("mousedown", (e) => { drag = {lane: lanes.find((l) => l.cv === cv), a: tOf(e, cv), b: tOf(e, cv), moved: false}; });
+        cv.addEventListener("mousedown", (e) => {
+          const lane = lanes.find((l) => l.cv === cv), t = tOf(e, cv);
+          if (lane.isVoice) {                            // sur une zone : on la déplace (milieu) ou on l'étire (bords)
+            const px = (v1 - v0) / Math.max(1, cv.getBoundingClientRect().width) * 7;
+            const r = (S.values.regions || []).slice().reverse().find((z) => t >= z.start - px && t <= z.end + px);
+            if (r) {
+              const mode = Math.abs(t - r.start) <= px ? "start" : Math.abs(t - r.end) <= px ? "end" : "move";
+              drag = {lane, edit: r.id, mode, t0: t, s0: r.start, e0: r.end, ns: r.start, ne: r.end, moved: false};
+              return;
+            }
+          }
+          drag = {lane, a: t, b: t, moved: false};
+        });
+        cv.addEventListener("mousemove", (e) => {
+          if (drag || !lanes.find((l) => l.cv === cv).isVoice) return;
+          const t = tOf(e, cv), px = (v1 - v0) / Math.max(1, cv.getBoundingClientRect().width) * 7;
+          const r = (S.values.regions || []).find((z) => t >= z.start - px && t <= z.end + px);
+          cv.style.cursor = !r ? "crosshair" : (Math.abs(t - r.start) <= px || Math.abs(t - r.end) <= px) ? "ew-resize" : "grab";
+        });
       }
       fetchPeaks();
     }
     window.addEventListener("mousemove", S.tlMove = (e) => {
       if (!drag) return;
+      if (drag.edit) {
+        const t = tOf(e, drag.lane.cv), d = t - drag.t0, dur = S.dur || 1;
+        if (Math.abs(d) > (v1 - v0) * 0.003) drag.moved = true;
+        if (drag.mode === "move") { const len = drag.e0 - drag.s0; drag.ns = Math.max(0, Math.min(dur - len, drag.s0 + d)); drag.ne = drag.ns + len; }
+        else if (drag.mode === "start") drag.ns = Math.max(0, Math.min(drag.e0 - 0.3, drag.s0 + d));
+        else drag.ne = Math.min(dur, Math.max(drag.s0 + 0.3, drag.e0 + d));
+        draw();
+        return;
+      }
       drag.b = tOf(e, drag.lane.cv);
       if (Math.abs(drag.b - drag.a) > (v1 - v0) * 0.005) drag.moved = true;
       draw();
@@ -2753,6 +2869,15 @@ PAGES.studio = (root) => {
     window.addEventListener("mouseup", S.tlUp = () => {
       if (!drag) return;
       const d = drag; drag = null;
+      if (d.edit) {
+        if (!d.moved) { jump(d.t0); draw(); return; }
+        const r = (S.values.regions || []).find((z) => z.id === d.edit);
+        if (!r) { draw(); return; }
+        r.start = Math.round(d.ns * 100) / 100; r.end = Math.round(d.ne * 100) / 100;
+        S.values.regions = S.values.regions.slice();
+        send({regions: S.values.regions}); drawRegions(); listenAt(r); draw();
+        return;
+      }
       if (!d.moved) { jump(d.a); draw(); return; }
       const a = Math.max(0, Math.min(d.a, d.b)), b = Math.min(S.dur, Math.max(d.a, d.b));
       if (!d.lane.isVoice) { toast("Les doubles et effets se posent sur une ligne de voix principale.", true); draw(); return; }
@@ -2812,7 +2937,8 @@ PAGES.studio = (root) => {
             q.fillRect(x, (h - hh) / 2, Math.max(1, w / n * (v1 - v0) / (p1 - p0)), hh);
           }
         }
-        if (L.isVoice) for (const r of (S.values.regions || [])) {
+        if (L.isVoice) for (const r0 of (S.values.regions || [])) {
+          const r = drag && drag.edit === r0.id ? Object.assign({}, r0, {start: drag.ns, end: drag.ne}) : r0;
           const a = xOf(r.start, w), b = xOf(r.end, w); if (b < 0 || a > w) continue;
           q.fillStyle = "rgba(255,170,60,.25)"; q.fillRect(a, 0, b - a, h); q.fillStyle = "rgba(255,140,30,.95)"; q.fillRect(a, 0, b - a, 3);
           q.fillStyle = tx; q.font = "600 10px Inter, sans-serif"; q.fillText(((S.fx || []).find((k) => k[0] === r.type) || [0, r.type])[1].split(" (")[0], a + 4, 14);
@@ -2847,6 +2973,15 @@ PAGES.studio = (root) => {
     ui.status.textContent = st.render_error ? st.render_error : st.done < st.gen ? (st.phase === "render" ? "Rendu… " + (st.text || "") : "Rendu…") : st.done >= 0 ? `À jour · ${(st.ms / 1000).toFixed(1).replace(".", ",")} s` : "";
     ui.pos.textContent = clock(now()) + " / " + clock(st.dur);
     ui.tl.draw();
+    // ce qu'un ingé son te signalerait sur le passage écouté
+    const asig = JSON.stringify(st.alerts || []);
+    if (asig !== ui.alertSig) {
+      ui.alertSig = asig; ui.alertBox.textContent = "";
+      if ((st.alerts || []).length) ui.alertBox.appendChild(el("div", {class: "card col", style: "gap:6px"}, el("h2", {text: "À surveiller"}),
+        ...st.alerts.map(([lvl, msg]) => el("div", {class: "row", style: "gap:8px;align-items:flex-start"},
+          el("span", {style: `width:8px;height:8px;border-radius:50%;margin-top:7px;flex:none;background:${lvl === "bad" ? "var(--bad)" : lvl === "warn" ? "#e8a33d" : "var(--muted)"}`}),
+          el("span", {text: msg})))));
+    }
     const e = st.export;
     ui.saveB.disabled = !!(e && e.state === "running") || st.done < 0;
     ui.expBox.textContent = "";
@@ -2989,6 +3124,11 @@ PAGES.sounddesign = (root) => {
     ui.which.classList.add("sm");
     ui.res = el("div", {class: "col", style: "gap:10px"});
     body.appendChild(el("div", {class: "card col", style: "gap:10px"}, el("div", {class: "row"}, el("h2", {text: st.name}), el("div", {class: "spacer"}), ui.which,
+      btn("Recommencer à zéro", {cls: "sm ghost", icon: "undo"}, async () => {
+        if (st.phase === "generate") return toast("Attends la fin de la création, ou arrête-la.", true);
+        if (!confirmBox("Revenir aux propositions de départ ? Tes choix de sons et le son créé sont oubliés (rien n'est effacé de ton disque).")) return;
+        const r = await call("sd_reset", S.sid); if (r) { st = r; plan = JSON.parse(JSON.stringify(r.plan)); drawPlan(); toast("C'est reparti de zéro."); }
+      }),
       btn("Autre vidéo", {cls: "sm ghost", icon: "folder"}, async () => { await call("sd_close"); S.sid = null; plan = null; clearInterval(poll); drawPick(); })), ui.vid, ui.res));
     // options générales
     const o = plan.options;

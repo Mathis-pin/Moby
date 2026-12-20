@@ -25,6 +25,7 @@ import tools as T
 from tools import tool, F, ToolError, fmt_t, vinfo
 import ia as IA
 import son
+import accent as ACC
 
 try:
     import numpy as np
@@ -192,6 +193,23 @@ def _need_space(folder, size):
                            "disque : Paramètres → Dossier des modèles")
 
 
+def _gpu_busy():
+    """Si la carte graphique est presque pleine (un jeu, ComfyUI, DaVinci… ou une autre génération en cours), le dit clairement."""
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return ""
+    try:
+        r = subprocess.run([smi, "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                           timeout=8, creationflags=O.NO_WINDOW)
+        used, total = (float(v) for v in r.stdout.strip().splitlines()[0].split(","))
+    except Exception:
+        return ""
+    if total - used < 4500:
+        return (f"La carte graphique est occupée par un autre programme ({(total - used) / 1024:.1f} Go libres sur {total / 1024:.0f}) : "
+                "la voix IA a besoin d'environ 5 Go. Ferme le jeu, ComfyUI, DaVinci ou l'autre génération en cours, puis clique sur « Réessayer ».")
+    return ""
+
+
 def install_engine(inst, _tmp):
     smi = shutil.which("nvidia-smi")
     if IS_WIN and not smi:
@@ -311,6 +329,7 @@ class Engine:
         with O.clean_dll_dir():
             self.p = subprocess.Popen([engine_python(), "-u", os.path.join(SCRIPTS, "voix_moteur.py"), ENGINE_DIR], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=log, creationflags=O.NO_WINDOW, env=O.py_env())
+        O.bind_child(self.p)
         log.close()
         self.q = queue.Queue()
         threading.Thread(target=self._read, args=(self.p, self.q), daemon=True).start()
@@ -373,6 +392,9 @@ class Engine:
                             raise ToolError("Le moteur de voix a échoué : " + e["text"])
                         elif e["ev"] == "dead":
                             ctx.check()
+                            busy = _gpu_busy()
+                            if busy:
+                                raise ToolError(busy)
                             raise ToolError("Le moteur de voix s'est arrêté. " + self._tail())
             except BaseException:
                 if ctx.job.cancel:
@@ -637,7 +659,12 @@ def voices():
         d = read_json(os.path.join(VOICES_DIR, i, "voix.json"), None)
         if isinstance(d, dict) and os.path.isfile(os.path.join(VOICES_DIR, i, "voix.wav")):
             out.append({"id": i, "name": d.get("name") or "Voix", "kind": d.get("kind") or "design", "desc": d.get("desc") or "",
-                        "created": d.get("created") or 0, "text": d.get("text") or "", "info": d.get("info") or "", "accent": bool(d.get("accent"))})
+                        "created": d.get("created") or 0, "text": d.get("text") or "", "info": d.get("info") or "", "accent": bool(d.get("accent")),
+                        # anciennes voix : l'accent se retrouve dans la description
+                        "accent_code": d.get("accent_code") or ACC.code_of(d.get("desc") or "", loose=bool(d.get("accent"))),
+                        "accent_force": d.get("accent_force") or "fort",
+                        "learned": os.path.isfile(os.path.join(VOICES_DIR, i, LEARNED, "lora_weights.safetensors")),
+                        "learn_secs": float((d.get("learn") or {}).get("secs") or 0), "source_secs": float(d.get("source_secs") or 0)})
     return sorted(out, key=lambda v: -v["created"])
 
 
@@ -646,14 +673,34 @@ def voice(vid):
     if not v:
         raise ToolError("Choisis d'abord une voix (ou crées-en une dans « Mes voix »).")
     v["wav"] = os.path.join(VOICES_DIR, vid, "voix.wav")
+    d = read_json(os.path.join(VOICES_DIR, vid, "voix.json"), {}) or {}
+    v["moods"] = {k: {"wav": os.path.join(VOICES_DIR, vid, f"voix_{k}.wav"), "text": t} for k, t in (d.get("moods") or {}).items()
+                  if os.path.isfile(os.path.join(VOICES_DIR, vid, f"voix_{k}.wav"))}
+    v["lora"] = os.path.join(VOICES_DIR, vid, LEARNED) if v.get("learned") else ""
     return v
+
+
+MOOD = {"fort": ("en colère", "excité", "joyeux", "bande-annonce", "publicité", "surpris", "rapide"),
+        "doux": ("chuchoté", "calme", "tendre", "triste", "lent", "inquiet")}
+
+
+def ref_for(v, style):
+    """Le passage de ta voix qui ressemble le plus à l'émotion demandée (fort, doux ou posé)."""
+    key = next((k for k, e in EMOTIONS if e and e == style), "")
+    for m, keys in MOOD.items():
+        if key in keys and m in (v.get("moods") or {}):
+            return v["moods"][m]["wav"], v["moods"][m]["text"]
+    return v["wav"], v["text"]
 
 
 def voice_path(vid):
     return os.path.join(VOICES_DIR, re.sub(r"[^a-z0-9]", "", str(vid))[:20], "voix.wav")
 
 
-def save_voice(wav, name, kind, desc="", text="", info="", preview=""):
+LEARNED = "apprise"         # dossier de la voix apprise (couches LoRA)
+
+
+def save_voice(wav, name, kind, desc="", text="", info="", preview="", accent="", moods=None, force="fort", source=""):
     """wav : l'enregistrement que le modèle prolonge (pour un accent : la voix dans sa langue) ; preview : ce que tu entends dans la liste."""
     vid = format(int(time.time() * 1000), "x")
     d = os.path.join(VOICES_DIR, vid)
@@ -662,8 +709,18 @@ def save_voice(wav, name, kind, desc="", text="", info="", preview=""):
     if preview and os.path.isfile(preview):
         shutil.copyfile(preview, os.path.join(d, "apercu.wav"))
     name = " ".join(str(name or "").split())[:40] or ("Ma voix" if kind == "clone" else "Nouvelle voix")
+    kept = {}
+    for k, m in (moods or {}).items():
+        shutil.copyfile(m["wav"], os.path.join(d, f"voix_{k}.wav"))
+        kept[k] = m["text"][:2000]
+    secs = 0.0
+    if source and os.path.isfile(source):     # tout l'enregistrement est gardé : la voix pourra l'apprendre
+        os.makedirs(os.path.join(d, "sources"), exist_ok=True)
+        shutil.copyfile(source, os.path.join(d, "sources", "0.wav"))
+        secs = speech_secs(_read(source))
     write_json(os.path.join(d, "voix.json"), {"name": name, "kind": kind, "desc": desc[:400], "text": text[:2000], "info": info, "created": time.time(),
-                                             "accent": bool(preview)})
+                                             "accent": bool(preview), "accent_code": accent if ACC.supported(accent) else "", "moods": kept,
+                                             "accent_force": force, "source_secs": round(secs, 1)})
     return vid
 
 
@@ -725,6 +782,7 @@ SAMPLE = ("Bonjour, je suis ravi de faire ta connaissance. Installe-toi, prends 
 
 @tool("voice_design", "Nouvelle voix", "audio", "Crée une voix à partir d'une description.", accept=("any",), kind="custom", per_file=False, multi=False,
       fields=[F(k, k, "seg", "", options=[x[:2] for x in v]) for k, v in TRAITS.items()] +
+             [F("accent_force", "Force de l'accent", "seg", "fort", options=[["fort", "Marqué"], ["leger", "Léger"]])] +
              [F("desc", "Description", "textarea", ""), F("sample", "Phrase d'essai", "textarea", SAMPLE)])
 def t_voice_design(ctx, files, o):
     IA.need("voix")
@@ -734,16 +792,25 @@ def t_voice_design(ctx, files, o):
     d = _project()
     text = " ".join((o["sample"] or SAMPLE).split())[:400]
     said = spoken_fr(text) if looks_french(text) else text
-    native = NATIVE.get(o.get("accent") or "")
+    # l'accent choisi avec les boutons, sinon celui écrit dans la description (« accent espagnol », « un Russe »…)
+    code = o.get("accent") or ACC.code_of(o.get("desc") or "", loose=True)
+    if code and not o.get("accent"):
+        o = dict(o, accent=code)
+        en = describe(o)
+    strong = o.get("accent_force", "fort") != "leger"
+    native = NATIVE.get(code)
     seeds = [random.randrange(1, 10 ** 6) for _ in range(3)]
-    takes = {"desc": _desc_fr(o), "text": said, "en": en}
+    takes = {"desc": _desc_fr(o), "text": said, "en": en, "accent": code if ACC.supported(code) else "",
+             "accent_force": "fort" if strong else "leger"}
     if native:
-        # un accent étranger : la voix parle d'abord sa langue, puis elle lit le français en gardant sa prononciation
+        # un accent étranger : la voix parle d'abord sa langue (elle prend sa voix et sa façon de parler), puis elle lit le français
+        # ÉCRIT COMME LE PRONONCE QUELQU'UN DE CETTE LANGUE (« je m'appelle » → « ye mapel ») : c'est ce qui donne vraiment l'accent
         lang, sentence = native
         base = describe(dict(o, accent=""))
         style = ", ".join(x for x in (base, f"native {lang} speaker, speaking {lang}") if x)
         refs = [{"text": sentence, "style": style, "seed": s, "out": os.path.join(d, f"natif_{i}.wav")} for i, s in enumerate(seeds)]
-        parts = [{"text": said, "ref": r["out"], "ref_text": sentence, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")}
+        heard = ACC.respell(said, code) if strong else said      # léger : la voix prolonge sa langue, sans texte réécrit
+        parts = [{"text": heard, "ref": r["out"], "ref_text": sentence, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")}
                  for i, (r, s) in enumerate(zip(refs, seeds))]
         msg = ["La voix apprend sa langue…"] * 3 + [f"Proposition {k} sur 3…" for k in (1, 2, 3)]
 
@@ -756,7 +823,8 @@ def t_voice_design(ctx, files, o):
         ENGINE.run(ctx, {"op": "tts", "parts": parts, "cfg": 2.0, "steps": 30}, lambda e: on(dict(e, second=True)))
         takes.update(refs=[r["out"] for r in refs], ref_text=sentence)
     else:
-        parts = [{"text": said, "style": en, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")} for i, s in enumerate(seeds)]
+        heard = ACC.respell(said, code) if code == "qc" and strong else said
+        parts = [{"text": heard, "style": en, "seed": s, "out": os.path.join(d, f"essai_{i}.wav")} for i, s in enumerate(seeds)]
 
         def on(e):
             if e["ev"] == "part":
@@ -838,10 +906,78 @@ def _level(path, lufs):
 READ_ME = ("Bon, je vais te dire la vérité : je ne m'attendais vraiment pas à ça ! Ce matin, il faisait froid, la rue était vide, et d'un coup, "
            "j'ai entendu quelqu'un m'appeler. Tu imagines ma surprise ? Je me suis retourné, doucement… et il n'y avait personne. "
            "Enfin, c'est ce que je croyais. Alors j'ai souri, j'ai haussé les épaules, et j'ai continué ma route.")
+# texte long (3 à 4 minutes) pour qu'une voix apprenne la façon de parler : des tons différents, comme dans la vraie vie
+READ_LONG = (READ_ME + "\n\n"
+             "(Posé) Je vais t'expliquer comment ça marche. D'abord, on prépare tout ce qu'il faut sur la table. Ensuite, on prend son temps, "
+             "on vérifie chaque étape, et seulement à la fin, on regarde le résultat. Ce n'est pas compliqué, il faut juste être patient.\n\n"
+             "(Énervé) Non mais attends, c'est une blague ? Je t'ai demandé une seule chose, une seule ! Et tu n'as même pas été capable de la faire. "
+             "Franchement, j'en ai marre de répéter toujours la même chose.\n\n"
+             "(Joyeux) Ah, c'est génial ! Je suis trop content, sérieusement ! On a réussi, on l'a fait ! Viens, on va fêter ça, c'est moi qui invite !\n\n"
+             "(À voix basse) Chut… parle moins fort. Tu entends ce bruit, là, derrière la porte ? Je crois qu'il y a quelqu'un. Ne bouge pas.\n\n"
+             "(Triste) Je ne sais pas trop comment te le dire. Ça fait longtemps que je n'étais pas revenu ici. Tout a changé. "
+             "Même la maison me paraît plus petite qu'avant.\n\n"
+             "(Comme une pub) Vous cherchez la qualité au meilleur prix ? Ne cherchez plus ! Cette semaine seulement, profitez d'offres exceptionnelles. "
+             "Rendez-vous en magasin, ou directement sur notre site.\n\n"
+             "(Raconte) Il était une fois, dans un petit village au bord de la mer, un vieux pêcheur qui partait tous les matins avant le lever du soleil. "
+             "Un jour, il remonta dans son filet quelque chose d'étrange : une boîte en métal, fermée à clé, couverte de coquillages.\n\n"
+             "(Comme tu parles d'habitude) Et maintenant, parle librement une minute ou deux : raconte ta journée, un souvenir, un film que tu as aimé… "
+             "C'est là qu'on entend le mieux ta vraie façon de parler.")
 
 
-def best_passage(x, sr, lo=8.0, hi=18.0):
-    """Le passage le plus parlant de l'enregistrement, coupé dans les silences."""
+def _segments_of(x, sr, lo=8.0, hi=18.0):
+    """Tous les passages de lo à hi secondes coupés dans des silences, sans se chevaucher, avec leur part de voix."""
+    hop = sr // 50
+    e = 10 * np.log10(son._blocks((x ** 2).mean(axis=1), hop) + 1e-12)
+    noise, loud = np.percentile(e, 8), np.percentile(e, 95)
+    on = e > max(noise + 8, loud - 32)
+    n = len(on)
+    quiet = np.flatnonzero(~on)
+    starts = [0] + [int(i) + 1 for i in quiet if i + 1 < n and on[i + 1]]
+    ends = [int(i) for i in quiet if i > 0 and on[i - 1]] + [n]
+    out, s0 = [], 0
+    for s in starts:
+        if s < s0:
+            continue
+        good = [q for q in ends if lo <= (q - s) * 0.02 <= hi]
+        if not good:
+            continue
+        q = max(good, key=lambda q: on[s:q].mean() + 0.01 * (q - s) * 0.02)
+        if on[s:q].mean() > 0.55:
+            out.append((s * hop, q * hop, e[s:q][on[s:q]]))
+            s0 = q
+    return out
+
+
+def mood_passages(x, sr, main):
+    """En plus du passage principal (posé), cherche dans l'enregistrement un passage plus fort (colère, joie, énergie)
+    et un plus doux (calme, chuchoté, tendre). Le modèle s'en sert comme modèle de voix pour les émotions qui vont avec :
+    la voix reste la tienne au lieu de « deviner » comment tu cries ou chuchotes."""
+    segs = _segments_of(x, sr, 6.0, 12.0)          # des passages plus courts : une seule humeur par passage
+    if len(segs) < 2:
+        return {}
+    feats = []
+    for a, b, act in segs:
+        y = x[a:b]
+        f0, cl, _ = son.pitch_track(y.mean(axis=1) if y.ndim > 1 else y, sr)
+        v = f0[(f0 > 0) & (cl > 0.5)]
+        feats.append((a, b, float(np.median(act)), float(np.median(v)) if len(v) > 20 else 0.0))
+    ref_l = float(np.median([f[2] for f in feats]))
+    ref_p = float(np.median([f[3] for f in feats if f[3] > 0] or [0]))
+
+    def energy(f):          # plus fort et plus aigu que d'habitude = plus d'énergie
+        return (f[2] - ref_l) + (12 * np.log2(f[3] / ref_p) if f[3] > 0 and ref_p > 0 else 0) * 0.6
+    out = {}
+    hi = max(feats, key=energy)
+    lo = min(feats, key=energy)
+    if energy(hi) >= 3.0:
+        out["fort"] = (hi[0], hi[1])
+    if energy(lo) <= -3.5:
+        out["doux"] = (lo[0], lo[1])
+    return out
+
+
+def best_passage(x, sr, lo=8.0, hi=18.0, span=False):
+    """Le passage le plus parlant de l'enregistrement, coupé dans les silences (span : renvoie aussi début et fin)."""
     hop = sr // 50
     e = 10 * np.log10(son._blocks((x ** 2).mean(axis=1), hop) + 1e-12)
     noise, loud = np.percentile(e, 8), np.percentile(e, 95)
@@ -852,7 +988,7 @@ def best_passage(x, sr, lo=8.0, hi=18.0):
     if n * 0.02 <= hi:
         idx = np.flatnonzero(on)
         a, b = (max(0, idx[0] - 5), min(n, idx[-1] + 10)) if len(idx) else (0, n)
-        return x[a * hop:b * hop], snr
+        return (x[a * hop:b * hop], snr, (a * hop, b * hop)) if span else (x[a * hop:b * hop], snr)
     quiet = np.flatnonzero(~on)
     starts = [0] + [int(i) + 1 for i in quiet if i + 1 < n and on[i + 1]]
     ends = [int(i) for i in quiet if i > 0 and on[i - 1]] + [n]
@@ -866,11 +1002,13 @@ def best_passage(x, sr, lo=8.0, hi=18.0):
                 if score > best[0]:
                     best = (score, s, q)
     _, s, q = best
-    return x[max(0, s - 3) * hop:min(n, q + 6) * hop], snr
+    a, b = max(0, s - 3) * hop, min(n, q + 6) * hop
+    return (x[a:b], snr, (a, b)) if span else (x[a:b], snr)
 
 
 @tool("voice_clone", "Cloner une voix", "audio", "Enregistre une voix à partir d'un court extrait.", accept=("audio", "video"), kind="custom", per_file=False, multi=False,
-      fields=[F("name", "Nom", "text", ""), F("clean", "Nettoyer le bruit", "toggle", False), F("consent", "Accord", "toggle", False)])
+      fields=[F("name", "Nom", "text", ""), F("clean", "Nettoyer le bruit", "toggle", False), F("consent", "Accord", "toggle", False),
+              F("learn", "Apprendre sa façon de parler", "toggle", True)])
 def t_voice_clone(ctx, files, o):
     IA.need("voix", IA.whisper_key())
     if not o["consent"]:
@@ -892,8 +1030,10 @@ def t_voice_clone(ctx, files, o):
         ctx.ffmpeg(["-i", raw, "-af", "arnndn=m=m.rnnn:mix=0.9", "-c:a", "pcm_s24le", cl], 0, "Nettoyage…", cwd=d)
         x = _read(cl)
     x = son.conv(x, son.min_phase(son.GRID, son._hp(70, 18), 48000, 4096))
-    ctx.step(35, "Choix du meilleur passage…")
-    x, snr = best_passage(x, 48000)
+    ctx.step(35, "Choix des meilleurs passages…")
+    full = x
+    x, snr, span = best_passage(full, 48000, span=True)
+    moods = mood_passages(full, 48000, span)
     secs = len(x) / 48000
     if secs < 3:
         raise ToolError("Je n'ai pas trouvé assez de voix dans ce fichier.")
@@ -912,9 +1052,185 @@ def t_voice_clone(ctx, files, o):
         tips.append("le son sature par moments : parle un peu plus loin du micro")
     if secs < 8:
         tips.append("extrait court : avec 10 à 20 secondes, la ressemblance sera meilleure")
-    vid = save_voice(wav, o["name"], "clone", text=text, info=f"{secs:.0f} s de voix")
+    extra = {}
+    for k, (a, b) in moods.items():
+        ctx.step(75 + 10 * len(extra), "Passage " + ("plus fort" if k == "fort" else "plus doux") + "…")
+        p = os.path.join(d, f"voix_{k}.wav")
+        _write(p, full[a:b])
+        _level(p, -20)
+        t = whisper_text(ctx, p)
+        if t:
+            extra[k] = {"wav": p, "text": t}
+    src = os.path.join(d, "complet.wav")
+    _write(src, full)
+    _level(src, -20)
+    vid = save_voice(wav, o["name"], "clone", text=text, info=f"{secs:.0f} s de voix" + (" + passages " + " et ".join(
+        "énergique" if k == "fort" else "doux" for k in extra) if extra else ""), moods=extra, source=src)
     ctx.job.report["voice"] = vid
+    talk = speech_secs(full)
+    if o.get("learn", True) and talk >= LEARN_MIN:
+        learn_voice(ctx, vid, [], 88, 99)
+        ctx.say("Voix enregistrée et apprise : elle garde ta façon de parler (" + _mins(talk) + " de parole).")
+        return
+    if talk < LEARN_MIN:
+        tips.append(f"pour qu'elle apprenne aussi ta façon de parler, il faut au moins {LEARN_MIN // 60} minute de parole (idéal : 3 à 10 minutes) ; "
+                    "tu pourras en ajouter plus tard avec « Ajouter des enregistrements »")
+    if extra:
+        tips.insert(0, "j'ai gardé aussi " + " et ".join("un passage plus énergique" if k == "fort" else "un passage plus doux" for k in extra)
+                    + " de ton enregistrement, pour les émotions")
     ctx.say("Voix enregistrée." + (" À savoir : " + " ; ".join(tips) + "." if tips else " L'enregistrement est de bonne qualité."))
+
+
+# --------------------------------------------------------------------------
+# Apprendre une voix : plusieurs minutes de parole, découpées en phrases, et le modèle s'entraîne dessus (LoRA)
+# --------------------------------------------------------------------------
+LEARN_MIN = 60
+
+
+def _mins(s):
+    return f"{s / 60:.1f} min".replace(".0 ", " ").replace(".", ",") if s >= 60 else f"{s:.0f} s"
+
+
+def _voiced(x, sr):
+    hop = sr // 50
+    e = 10 * np.log10(son._blocks((x ** 2).mean(axis=1), hop) + 1e-12)
+    noise, loud = np.percentile(e, 8), np.percentile(e, 95)
+    return e, e > max(noise + 8, loud - 32), hop
+
+
+def speech_secs(x, sr=48000):
+    """Durée de parole dans un enregistrement (sans les silences)."""
+    if len(x) < sr:
+        return 0.0
+    _, on, _ = _voiced(x, sr)
+    return float(on.sum()) * 0.02
+
+
+def split_speech(x, sr=48000, lo=2.0, hi=12.0):
+    """Découpe un long enregistrement en phrases de lo à hi secondes, coupées dans les respirations."""
+    e, on, hop = _voiced(x, sr)
+    n = len(on)
+    # les pauses : au moins 0,22 s sans voix
+    runs, i = [], 0
+    while i < n:
+        if not on[i]:
+            j = i
+            while j < n and not on[j]:
+                j += 1
+            if j - i >= 11 or i == 0 or j == n:
+                runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    words = []          # morceaux de parole entre deux pauses
+    prev = 0
+    for a, b in runs:
+        if a > prev:
+            words.append((prev, a))
+        prev = b
+    if prev < n:
+        words.append((prev, n))
+    out, cur = [], None
+    for a, b in words:
+        if cur and (b - cur[0]) * 0.02 <= hi:
+            cur = (cur[0], b)
+            continue
+        if cur:
+            out.append(cur)
+        cur = (a, b)
+    if cur:
+        out.append(cur)
+    res = []
+    for a, b in out:
+        while (b - a) * 0.02 > hi:          # une phrase sans respiration : coupée au moment le plus calme
+            m = a + int(hi * 0.5 / 0.02) + int(np.argmin(e[a + int(hi * 0.5 / 0.02):a + int(hi / 0.02)]))
+            res.append((a, m))
+            a = m
+        res.append((a, b))
+    return [(max(0, a - 4) * hop, min(n, b + 6) * hop) for a, b in res if (b - a) * 0.02 >= lo]
+
+
+def learn_voice(ctx, vid, new_files, p0=5, p1=99):
+    """Ajoute des enregistrements à la voix puis l'entraîne sur tout ce qu'elle a (les phrases déjà lues ne sont pas relues)."""
+    d = os.path.join(VOICES_DIR, re.sub(r"[^a-z0-9]", "", str(vid))[:20])
+    meta = read_json(os.path.join(d, "voix.json"), None)
+    if not isinstance(meta, dict):
+        raise ToolError("Voix introuvable.")
+    src_dir, clip_dir = os.path.join(d, "sources"), os.path.join(d, "apprentissage")
+    os.makedirs(src_dir, exist_ok=True)
+    os.makedirs(clip_dir, exist_ok=True)
+    for f in new_files:
+        ctx.step(p0, "Ajout de « " + os.path.basename(f) + " »…")
+        x = son.load(f, 48000).mean(axis=1, keepdims=True)
+        x = son.conv(x, son.min_phase(son.GRID, son._hp(70, 18), 48000, 4096))
+        p = os.path.join(src_dir, format(int(time.time() * 1000), "x") + ".wav")
+        _write(p, x)
+        _level(p, -20)
+    index_p = os.path.join(clip_dir, "phrases.json")
+    index = read_json(index_p, {}) or {}
+    srcs = sorted(glob.glob(os.path.join(src_dir, "*.wav")))
+    todo = [s for s in srcs if os.path.basename(s) not in index]
+    if todo:
+        ENGINE.stop()                   # la carte graphique pour Whisper
+    for si, s in enumerate(todo):
+        x = _read(s)
+        spans = split_speech(x)
+        got = []
+        for k, (a, b) in enumerate(spans):
+            ctx.step(p0 + (p1 - p0) * 0.25 * (si + k / max(1, len(spans))) / len(todo),
+                     f"Lecture de tes phrases… {k + 1} sur {len(spans)}" + (f" (enregistrement {si + 1} sur {len(todo)})" if len(todo) > 1 else ""))
+            w = os.path.join(clip_dir, f"{os.path.splitext(os.path.basename(s))[0]}_{k:04d}.wav")
+            _write(w, x[a:b])
+            t = whisper_text(ctx, w)
+            words = len(_norm(t))
+            secs = (b - a) / 48000
+            if words < 2 or words / secs > 7.5 or "sous-titr" in t.lower():     # rien compris, ou texte inventé par Whisper
+                os.remove(w)
+                continue
+            got.append({"wav": os.path.basename(w), "text": t, "secs": round(secs, 2)})
+        index[os.path.basename(s)] = got
+        write_json(index_p, index)
+    clips = [dict(c, wav=os.path.join(clip_dir, c["wav"])) for s in srcs for c in index.get(os.path.basename(s), [])
+             if os.path.isfile(os.path.join(clip_dir, c["wav"]))]
+    total = sum(c["secs"] for c in clips)
+    if total < LEARN_MIN:
+        raise ToolError(f"Il n'y a que {_mins(total)} de parole utilisable : il en faut au moins {LEARN_MIN // 60} minute pour apprendre ta façon "
+                        "de parler (l'idéal : 3 à 10 minutes, en changeant de ton). Ajoute des enregistrements.")
+    items = len(clips) * 2
+    steps = int(min(1000, max(300, 25 * items / 4)))
+    out = os.path.join(d, LEARNED + "_nouvelle")
+    shutil.rmtree(out, ignore_errors=True)
+    a0 = p0 + (p1 - p0) * 0.28
+    ctx.step(a0, f"Apprentissage de la voix sur {_mins(total)} de parole… (quelques minutes, la carte graphique est occupée)")
+
+    def on(e):
+        if e["ev"] == "progress":
+            left = e.get("left")
+            msg = "Préparation des phrases…" if e.get("stage") == "prep" else "La voix apprend ta façon de parler…" + (
+                f" encore environ {max(1, round(left / 60))} min" if left and left > 50 else " presque fini" if left is not None else "")
+            ctx.step(a0 + (p1 - a0) * float(e.get("p") or 0), msg)
+    ENGINE.run(ctx, {"op": "train", "clips": [{"wav": c["wav"], "text": c["text"]} for c in clips], "out": out, "steps": steps, "accum": 4, "lr": 1e-4}, on)
+    if not os.path.isfile(os.path.join(out, "lora_weights.safetensors")):
+        raise ToolError("L'apprentissage n'a rien produit.")
+    final = os.path.join(d, LEARNED)
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(out, final)
+    meta["learn"] = {"secs": round(total, 1), "phrases": len(clips), "steps": steps, "date": time.time()}
+    meta["source_secs"] = round(total, 1)
+    write_json(os.path.join(d, "voix.json"), meta)
+    ctx.job.report["voice"] = vid
+    return total
+
+
+@tool("voice_train", "Apprendre une voix", "audio", "Entraîne une voix clonée sur plusieurs minutes de parole.", accept=("audio", "video"), kind="custom",
+      per_file=False, multi=True, fields=[F("voice", "Voix", "text", "")])
+def t_voice_train(ctx, files, o):
+    IA.need("voix", IA.whisper_key())
+    v = voice(o["voice"])
+    if v["kind"] != "clone":
+        raise ToolError("Seules les voix clonées (enregistrées) peuvent apprendre une façon de parler.")
+    total = learn_voice(ctx, v["id"], files, 5, 99)
+    ctx.say(f"« {v['name']} » a appris ta façon de parler sur {_mins(total)} de parole. Elle sera utilisée automatiquement.")
 
 
 # --------------------------------------------------------------------------
@@ -995,6 +1311,7 @@ def _segments(pr):
       fields=[F("text", "Texte", "textarea", ""), F("voice", "Voix", "text", ""),
               F("tone", "Ton général", "select", "", options=[["", "Naturel"]] + [[k, k.capitalize()] for k, _ in EMOTIONS if k != "neutre"]),
               F("force", "Force des émotions", "seg", "normal", options=[["light", "Légère"], ["normal", "Normale"], ["strong", "Forte"]]),
+              F("lock", "Garder exactement la même voix sur toutes les émotions", "toggle", True),
               F("quality", "Qualité", "seg", "normal", options=[["fast", "Rapide"], ["normal", "Normale"], ["best", "Maximale"]]),
               F("gap", "Pause entre les phrases (s)", "number", 0.35, min=0, max=3, step=0.05),
               F("lufs", "Volume", "seg", "-16", options=[["-16", "Voix off, podcast"], ["-14", "YouTube, TikTok"], ["-23", "Télé"]]),
@@ -1016,7 +1333,8 @@ def t_voice_over(ctx, files, o):
     d = _project()
     fr = looks_french(text)
     pr = {"dir": d, "voice": v["id"], "cfg": {"light": 1.8, "normal": 2.0, "strong": 2.6}[o["force"]], "steps": QUALITY[o["quality"]],
-          "gap": float(o["gap"]), "lufs": float(o["lufs"]), "fmt": o["fmt"], "srt": bool(o["srt"]), "finish": bool(o.get("finish", True)), "parts": []}
+          "gap": float(o["gap"]), "lufs": float(o["lufs"]), "fmt": o["fmt"], "srt": bool(o["srt"]), "finish": bool(o.get("finish", True)), "parts": [],
+          "fr": fr, "lock": bool(o.get("lock", True))}
     for i, s in enumerate(parts):
         snd = _TAG.findall(s["text"])
         clean = s["text"]
@@ -1044,7 +1362,8 @@ def _finish_report(ctx, pr, secs):
     ctx.job.report["speech"] = {"project": os.path.basename(pr["dir"]), "path": pr["file"], "parts": _segments(pr)}
     n = len(pr["parts"])
     bad = sum(1 for s in pr["parts"] if s.get("warn"))
-    ctx.say(f"{fmt_t(secs)} de voix, {n} réplique{'s' if n > 1 else ''}." + (f" {bad} à réécouter (signalée{'s' if bad > 1 else ''} en orange)." if bad else ""))
+    ctx.say(f"{fmt_t(secs)} de voix, {n} réplique{'s' if n > 1 else ''}." + (f" {bad} à réécouter (signalée{'s' if bad > 1 else ''} en orange)." if bad else "")
+            + (" Pour que la voix reste exactement la même sur les émotions, installe « Voix → voix » (Paramètres, Modèles IA)." if pr.get("lock_missing") else ""))
 
 
 def _generate(ctx, pr, v, idx, span):
@@ -1059,9 +1378,36 @@ def _generate(ctx, pr, v, idx, span):
             k = e["i"] + 2
             ctx.step(a + (b - a) * done / tot, f"Réplique {min(k, len(idx))} sur {len(idx)}…")
     ctx.step(a, f"Réplique 1 sur {len(idx)}…" if len(idx) > 1 else "Génération…")
-    req = [{"text": pr["parts"][i]["text"], "style": pr["parts"][i]["style"], "seed": pr["parts"][i]["seed"], "out": pr["parts"][i]["out"],
-            "ref": v["wav"], "ref_text": v["text"], "keep": v.get("accent")} for i in idx]
-    ENGINE.run(ctx, {"op": "tts", "parts": req, "cfg": pr["cfg"], "steps": pr["steps"]}, on)
+    code = v.get("accent_code") or ""
+    say = (lambda t: ACC.respell(t, code)) if code and pr.get("fr", True) and v.get("accent_force", "fort") != "leger" else (lambda t: t)
+    refs = {i: ref_for(v, pr["parts"][i]["style"]) for i in idx}
+    req = [{"text": say(pr["parts"][i]["text"]), "style": pr["parts"][i]["style"], "seed": pr["parts"][i]["seed"], "out": pr["parts"][i]["out"],
+            "ref": refs[i][0], "ref_text": refs[i][1], "keep": v.get("accent")} for i in idx]
+    # avec une émotion, le modèle ne peut pas prolonger l'enregistrement de la voix : il s'en inspire seulement, et le timbre dérive
+    # (une colère, un chuchotement… ne sonnent plus tout à fait comme toi). On remet donc la voix d'origine sur ces répliques :
+    # la conversion garde exactement les intonations et l'émotion, et ne change que le timbre.
+    emo = [i for i in idx if pr["parts"][i].get("style")] if pr.get("lock", True) and v.get("wav") else []
+    if emo and not IA.asset_ok("voix_conv"):
+        pr["lock_missing"] = True
+        emo = []
+    mid = b - (b - a) * (0.25 if emo else 0)
+    if emo:
+        chars = [max(8, len(pr["parts"][i]["text"])) for i in idx]
+        tot = sum(chars)
+
+        def on(e, b=mid):
+            if e["ev"] == "part":
+                done = sum(chars[:e["i"] + 1])
+                ctx.step(a + (b - a) * done / tot, f"Réplique {min(e['i'] + 2, len(idx))} sur {len(idx)}…")
+    ENGINE.run(ctx, {"op": "tts", "parts": req, "cfg": pr["cfg"], "steps": pr["steps"], "lora": v.get("lora") or ""}, on)
+    if emo:
+        ctx.step(mid, "Ta voix gardée sur les passages en émotion…")
+
+        def on2(e):
+            if e["ev"] == "part":
+                ctx.step(mid + (b - mid) * (e["i"] + 1) / len(emo), f"Voix gardée : {e['i'] + 1} sur {len(emo)}…")
+        ENGINE.run(ctx, {"op": "convert_many", "ref": v["wav"], "steps": 25, "auto": False,
+                         "items": [{"src": pr["parts"][i]["out"], "out": pr["parts"][i]["out"], "ref": refs[i][0]} for i in emo]}, on2)
     del t0
 
 
@@ -1080,7 +1426,7 @@ def _proofread(ctx, pr, v):
             heard = whisper_text(ctx, s["out"], "fr" if looks_french(want) else "auto")
             s["gap_words"] = _distance(want, spoken_fr(heard) if looks_french(want) else heard)
             s["warn"] = ""
-            if s["gap_words"] > 0.25:
+            if s["gap_words"] > (0.5 if v.get("accent_code") else 0.25):     # avec un accent fort, Whisper comprend moins bien : plus de tolérance
                 bad.append(i)
                 s["warn"] = f"Entendu : « {heard[:160]} »"
         if not bad or turn:
@@ -1217,4 +1563,4 @@ class _Span:
 def options():
     """Ce dont la page a besoin pour construire l'écran « Voix off »."""
     return {"traits": {k: [x[:2] for x in v] for k, v in TRAITS.items()}, "emotions": [k for k, _ in EMOTIONS], "sounds": [k for k, _ in SOUNDS],
-            "read": READ_ME, "sample": SAMPLE}
+            "read": READ_ME, "read_long": READ_LONG, "learn_min": LEARN_MIN, "sample": SAMPLE}
