@@ -497,3 +497,12 @@ canvas.tl-lane{width:100%;height:44px;background:var(--soft);border-radius:8px;c
 .sdchip.on{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent;font-weight:600}
 .sdchip.on.amb{background:var(--soft2);color:var(--text)}
 .sdadd{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:60;width:min(520px,92vw);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+
+/* ---- Clips TikTok */
+.clipgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.clipcard.posted{opacity:.72}
+.clipmedia{position:relative;aspect-ratio:9/16;max-height:420px;border-radius:12px;overflow:hidden;background:#0d0b1a;display:flex;align-items:center;justify-content:center}
+.clipmedia img,.clipmedia video{width:100%;height:100%;object-fit:cover;display:block}
+.clipplay{position:absolute;inset:auto;width:54px;height:54px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.clipplay:hover{background:var(--accent)}
+.clipdur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.65);color:#fff;font-size:12px;font-weight:700;padding:3px 8px;border-radius:999px}

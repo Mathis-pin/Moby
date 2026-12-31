@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.10.0"
+APP_VERSION = "1.11.0"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -2346,6 +2346,14 @@ class Converter:
         it.out = out
 
 
+# cookies du navigateur illisibles (navigateur absent, ouvert, ou Chrome qui les chiffre) : on refait sans
+COOKIE_ERRORS = ("could not copy", "could not find", "failed to decrypt", "dpapi", "permission denied", "database",
+                 "unsupported browser", "app-bound", "keyring")
+
+
+def cookie_error(low):
+    return "dpapi" in low or "app-bound" in low or "cookie" in low and any(k in low for k in COOKIE_ERRORS)
+
 RETRY_AFTER_UPDATE = ("http error 403", "requested format is not available", "nsig",
                       "unable to extract", "signature", "player")
 
@@ -2373,6 +2381,7 @@ class Job:
         self.started = 0.0
         self.updated_once = False
         self.simple_format = False
+        self.no_cookies = False
         self.pausing = False
 
     def to_dict(self):
@@ -2471,7 +2480,7 @@ class DownloadManager:
         if has_ff:
             cmd += ["--ffmpeg-location", os.path.dirname(ffmpeg_exe()), "--embed-metadata"]
         browser = (cfg.get("browser") or "aucun").lower()
-        if browser != "aucun":
+        if browser != "aucun" and not job.no_cookies:
             cmd += ["--cookies-from-browser", browser]
         if env.get("node") and env.get("js_flag"):
             cmd += ["--js-runtimes", "node"]
@@ -2516,6 +2525,14 @@ class DownloadManager:
                 self.app.updater.check_all(blocking=True)
             ok, errors = self._exec(job)
             low = " ".join(errors).lower()
+            if not ok and not job.cancel and not job.no_cookies and cookie_error(low) \
+                    and (self.app.cfg.get("browser") or "aucun").lower() != "aucun":
+                # cookies illisibles : la plupart des vidéos passent sans, on réessaie tout de suite
+                job.no_cookies = True
+                job.status = "Nouvel essai sans les cookies du navigateur…"
+                job.progress, job.part = 0.0, 1
+                ok, errors = self._exec(job)
+                low = " ".join(errors).lower()
             if not ok and not job.cancel and not job.updated_once and \
                     any(k in low for k in RETRY_AFTER_UPDATE):
                 job.updated_once = True

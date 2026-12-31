@@ -128,6 +128,20 @@ def asset_ok(key):
                and os.path.isfile(os.path.join(d, n)) for _, n in a.get("files", []))
 
 
+def asset_broken(key):
+    """Dossier du modèle présent et rempli, mais fichier principal absent : installé puis retiré
+    (le plus souvent l'antivirus qui met un .exe en quarantaine juste après l'installation)."""
+    d = os.path.join(IA_DIR, key)
+    try:
+        return os.path.isdir(d) and any(os.scandir(d)) and not asset_ok(key)
+    except OSError:
+        return False
+
+
+BROKEN_TXT = ("Installé, mais un fichier a disparu juste après : souvent l'antivirus (Windows Sécurité) qui l'a mis en quarantaine. "
+              "Autorise-le dans Windows Sécurité → Protection contre les virus → Historique de protection, puis réinstalle.")
+
+
 def asset_available(key):
     a = ASSETS[key]
     return not a.get("os") or ("win" if IS_WIN else "mac" if IS_MAC else "linux") in a["os"]
@@ -165,7 +179,7 @@ def assets_state():
             continue
         d = os.path.join(IA_DIR, k)
         out.append({"key": k, "label": a["label"], "desc": a["desc"], "size": f"{a['size']} Mo" if a["size"] < 1000 else f"{a['size'] / 1000:.1f} Go".replace(".", ","),
-                    "group": a.get("group", "Moteurs"), "installed": asset_ok(k),
+                    "group": a.get("group", "Moteurs"), "installed": asset_ok(k), "broken": asset_broken(k),
                     "disk": human_size(O.dir_size(d)) if os.path.isdir(d) else ""})
     return out
 
@@ -250,6 +264,7 @@ class AssetInstaller:
         tmp = final + ".part"
         if a.get("inplace"):                    # gros moteur : installé directement à sa place, une coupure ne fait rien perdre
             a["custom"](self, final)
+            self._verify(key)
             self.progress, self.status, self.speed = 100.0, "Installé", ""
             return
         shutil.rmtree(tmp, ignore_errors=True)
@@ -258,6 +273,7 @@ class AssetInstaller:
             a["custom"](self, tmp)
             shutil.rmtree(final, ignore_errors=True)
             os.replace(tmp, final)
+            self._verify(key)
             self.progress, self.status, self.speed = 100.0, "Installé", ""
             return
         steps = (1 if "zip" in a else 0) + len(a.get("files", [])) + len(a.get("extra", []))
@@ -290,7 +306,20 @@ class AssetInstaller:
             k += 1
         shutil.rmtree(final, ignore_errors=True)
         os.replace(tmp, final)
+        self._verify(key)
         self.progress, self.status, self.speed = 100.0, "Installé", ""
+
+    def _verify(self, key):
+        """Après l'installation, le modèle doit être reconnu ; sinon on le dit (et on note ce qu'il y a dans le dossier)."""
+        if asset_ok(key):
+            return
+        d = os.path.join(IA_DIR, key)
+        found = []
+        for root, _, fs in os.walk(d):
+            found += [os.path.relpath(os.path.join(root, x), d) for x in fs]
+        log_error(f"ia install {key}: pas reconnu après l'installation ; dossier {d} : {found[:40]}")
+        raise RuntimeError(BROKEN_TXT if found else "l'installation n'a rien laissé dans le dossier des modèles ("
+                           + d + "). Vérifie qu'il reste de la place et que l'antivirus ne bloque pas Moby.")
 
     def snapshot(self):
         return {"current": self.current, "label": ASSETS[self.current]["label"] if self.current else "",
@@ -1409,6 +1438,6 @@ def needs_for(tid):
     for group in NEEDS.get(tid, []):
         ok = any(asset_ok(k) for k in group)
         k0 = group[0]
-        out.append({"keys": group, "ok": ok, "install": k0, "label": ASSETS[k0]["label"], "size": ASSETS[k0]["size"],
+        out.append({"keys": group, "ok": ok, "install": k0, "broken": not ok and asset_broken(k0), "label": ASSETS[k0]["label"], "size": ASSETS[k0]["size"],
                     "available": asset_available(k0), "installing": k0 == INSTALLER.current or k0 in INSTALLER.queue})
     return out

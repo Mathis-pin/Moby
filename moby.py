@@ -35,6 +35,7 @@ import qr as QR  # (QR codes stylés, Wi-Fi de ce PC)
 import son as SON  # (mastering, mixage)
 import studio as STU  # (Studio : mix et master réglables à l'oreille, en direct)
 import sounddesign as SD  # (sound design d'une vidéo par l'IA)
+import clips as CL  # (clips TikTok : meilleurs moments d'une longue vidéo, bibliothèque, calendrier)
 import dictee as DIC  # (dictée partout)
 import voix as VX  # (voix off IA, clonage, voix → voix)
 
@@ -79,6 +80,7 @@ CATALOG = [
         ("3D", "STL, OBJ, 3MF, GLB, PLY", "tool:mesh_convert")]},
     {"id": "video", "name": "Vidéo", "color": "#6a45f5", "tools": [
         ("Upscaling IA", "Nomos, SeedVR2… jusqu'en 4K", "upscale"),
+        ("Clips TikTok", "les meilleurs moments d'une longue vidéo, sous-titrés", "clips"),
         ("Couper et assembler", "sans perte de qualité", "tool:video_cut"),
         ("Compresser", "à une taille précise (8 Mo, 25 Mo…)", "tool:video_compress"),
         ("Sous-titres", "intégrer (VLC), styliser, incruster", "tool:video_subs"),
@@ -1144,6 +1146,11 @@ def download_analyze(url):
             cmd += ["--js-runtimes", "node"]
         with CORE.gate:
             res = run(cmd + ["--", url], timeout=120)
+        if res.returncode != 0 and "--cookies-from-browser" in cmd and O.cookie_error(res.stderr.lower()):
+            i = cmd.index("--cookies-from-browser")
+            del cmd[i:i + 2]                  # cookies illisibles : on réessaie sans
+            with CORE.gate:
+                res = run(cmd + ["--", url], timeout=120)
         if res.returncode != 0:
             errs = [l[6:].strip() for l in res.stderr.splitlines() if l.startswith("ERROR:")]
             return {"ok": False, "text": "Analyse impossible : " + DownloadManager.friendly(errs or [res.stderr.strip()])}
@@ -2432,6 +2439,69 @@ def editor_save(media, subs, segs, fmt):
     return {"ok": True, "path": out, "name": os.path.basename(out), "count": len(clean)}
 
 
+# ---- Clips TikTok : bibliothèque et calendrier
+_CLIP_KEYS = ("id", "path", "source", "t0", "t1", "dur", "title", "desc", "tags", "score", "part", "parts", "group", "created", "date",
+              "posted", "posted_at", "note")
+
+
+def _clip_view(c):
+    _allow(c["path"])
+    return {**{k: c.get(k) for k in _CLIP_KEYS}, "thumb": CL.thumb_data(c), "url": MEDIA.url(c["path"]) if MEDIA else "",
+            "caption": CL.caption(c), "name": os.path.basename(c["path"]), "source_name": os.path.basename(c.get("source") or "")}
+
+
+def clips_list():
+    d = CL.library()
+    return {"clips": [_clip_view(c) for c in d["clips"]], "plan": d.get("plan") or {}, "today": time.strftime("%Y-%m-%d")}
+
+
+def clips_update(cid, fields):
+    c = CL.update(_txt(cid, 40), fields if isinstance(fields, dict) else {})
+    return _clip_view(c) if c else None
+
+
+def clips_remove(cid, delete_file=False):
+    return CL.remove(_txt(cid, 40), bool(delete_file))
+
+
+def clips_plan(start, every=1, per_day=1, hour="18:00", replan=False, order="smart"):
+    try:
+        n = CL.plan(_txt(start, 10), int(every or 1), int(per_day or 1), _txt(hour, 5), bool(replan), "smart" if order != "chrono" else "chrono")
+    except (TypeError, ValueError):
+        n = 0
+    return {"count": n, **clips_list()}
+
+
+def clips_clear_plan():
+    CL.clear_plan()
+    return clips_list()
+
+
+def clips_copy(cid):
+    c = next((x for x in CL.library()["clips"] if x["id"] == _txt(cid, 40)), None)
+    return clipboard_set(CL.caption(c)) if c else False
+
+
+def clips_reveal(cid):
+    c = next((x for x in CL.library()["clips"] if x["id"] == _txt(cid, 40)), None)
+    if c and os.path.isfile(c["path"]):
+        reveal_in_folder(c["path"])
+        return True
+    return False
+
+
+def clips_export():
+    d = CL.library()
+    if not d["clips"]:
+        return ""
+    last = max(d["clips"], key=lambda c: c.get("created", ""))
+    out = os.path.join(os.path.dirname(last["path"]), "Calendrier des clips.csv")
+    CL.export_csv(out)
+    _allow(out)
+    reveal_in_folder(out)
+    return out
+
+
 def reveal(path):
     p = os.path.normpath(_txt(path, 2000))
     if _is_allowed(p) and os.path.exists(p):
@@ -3191,7 +3261,8 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        studio_pick, studio_pick_dir, studio_open, studio_state, studio_peaks, studio_split, studio_recent, studio_set, studio_seek, studio_export, studio_close,
        studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import,
        sd_models, sd_pick, sd_open, sd_state, sd_set, sd_start, sd_stop, sd_save, sd_studio, sd_vocab, sd_close, sd_reset,
-       studio_reset, studio_forget, rec_delete, studio_ref_pick]
+       studio_reset, studio_forget, rec_delete, studio_ref_pick,
+       clips_list, clips_update, clips_remove, clips_plan, clips_clear_plan, clips_copy, clips_reveal, clips_export]
 
 
 # --------------------------------------------------------------------------

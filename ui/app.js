@@ -3,6 +3,7 @@
 (function () {
 const LOGO = /*LOGO*/{};
 let API = null, BOOT = null, ST = null, PAGE = "home", VIEW = null, LAST_DROP = 0;
+const BROKEN = "Installé, mais un fichier a disparu juste après : souvent l'antivirus (Windows Sécurité) qui l'a mis en quarantaine. Autorise-le dans Windows Sécurité → Protection contre les virus → Historique de protection, puis réinstalle.";
 const SAVED = {};   // réglages d'écran gardés entre deux visites de page
 
 /* ---------------------------------------------------------------- outils DOM */
@@ -54,6 +55,8 @@ const ICONS = {
   clear: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13",
   eye: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
   spark: "M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z",
+  play: "M7 4l13 8-13 8z",
+  clock: "M12 3a9 9 0 1 0 .01 0M12 7v5l3 2",
   mic: "M12 15a3.5 3.5 0 0 0 3.5-3.5v-5a3.5 3.5 0 0 0-7 0v5A3.5 3.5 0 0 0 12 15zM5 11.5a7 7 0 0 0 14 0M12 18.5V22M8.5 22h7",
   speaker: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11",
   mute: "M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5",
@@ -128,7 +131,7 @@ function field(label, ...kids) { return el("div", {class: "field"}, el("div", {c
 function toast(text, bad) {
   const t = el("div", {class: "toast" + (bad ? " bad" : ""), text});
   document.getElementById("toasts").appendChild(t);
-  setTimeout(() => t.remove(), 4200);
+  setTimeout(() => t.remove(), bad ? 9000 : 4200);
 }
 let BUSY_T = null;
 function busy(text) {
@@ -1009,7 +1012,7 @@ PAGES.library = (root) => {
           : busy ? el("span", {class: "pill run", text: `${Math.round(ia.progress)} % · ${ia.speed || ""}`})
           : waiting ? el("span", {class: "pill wait", text: "En attente"})
           : btn("Installer", {cls: "sm primary", icon: "download"}, async () => { await call("ia_install", [a.key]); poll(); setTimeout(loadAI, 300); });
-        card.appendChild(el("div", {class: "li"}, el("div", {class: "grow"}, el("b", {text: a.label}), el("span", {text: [a.desc, a.installed ? a.disk : a.size].filter(Boolean).join("  ·  ")})),
+        card.appendChild(el("div", {class: "li"}, el("div", {class: "grow"}, el("b", {text: a.label}), el("span", {text: a.broken ? BROKEN : [a.desc, a.installed ? a.disk : a.size].filter(Boolean).join("  ·  ")})),
           el("span", {class: "pill " + (a.installed ? "ok" : "wait"), text: a.installed ? "Installé" : a.size}), act));
       }
     }
@@ -1052,7 +1055,6 @@ PAGES.library = (root) => {
     if (ti) prog.appendChild(el("div", {class: "card"}, taskRow(ti)));
     const k = st.ia.current + st.ia.queue.join() + Math.round(st.ia.progress / 4);
     if (k !== aiKey) { aiKey = k; loadAI(); }
-    if (st.ia.error && st.ia.error !== SAVED.iaErr) { SAVED.iaErr = st.ia.error; toast(st.ia.error, true); }
     if (wasRunning && !st.installer.running) { load(); if (st.installer.error) toast(st.installer.error, true); }
     wasRunning = !!st.installer.running;
     dl.disabled = del.disabled = !!st.installer.running;
@@ -1488,7 +1490,7 @@ function needsBanner(tid, why) {
         : btn(`Installer (${x.size >= 1000 ? (x.size / 1000).toFixed(1).replace(".", ",") + " Go" : x.size + " Mo"})`, {cls: "primary sm", icon: "download"},
             async () => { await call("ia_install", [x.install]); poll(); setTimeout(() => box.refresh(true), 400); });
       box.appendChild(el("div", {class: "needs"}, ic, el("div", {class: "grow"}, el("b", {text: x.label}),
-        el("span", {text: why || "Cet outil en a besoin. Il se télécharge une seule fois, puis tout se passe sur ton ordinateur."})), right));
+        el("span", {text: x.broken ? BROKEN : why || "Cet outil en a besoin. Il se télécharge une seule fois, puis tout se passe sur ton ordinateur."})), right));
     }
   };
   box.refresh(true);
@@ -2450,6 +2452,181 @@ PAGES.voices = (root) => {
       for (const x of st.tasks.filter((t) => ["voice_design", "voice_clone", "voice_train"].includes(t.tool) && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
       const cur = S.job && st.tasks.find((x) => x.job === S.job);
       if (cur && cur.state !== S.shown && ["done", "error", "cancelled"].includes(cur.state)) { S.shown = cur.state; if (cur.state === "done") { if (cur.tool === "voice_design") showTakes(S.job); else { toast(cur.status); S.file = null; draw(); load(); } } }
+    }};
+};
+
+/* ---------------------------------------------------------------- Clips TikTok : meilleurs moments, bibliothèque, calendrier */
+PAGES.clips = (root) => {
+  const S = SAVED.clips || (SAVED.clips = {files: [], o: {count: "auto", length: "auto", parts: true, layout: "auto", subs: "tiktok", title_top: false, lang: "fr"},
+    job: null, shown: null, filter: "todo", plan: null});
+  root.appendChild(pageHead("video", "Clips TikTok", "Donne une longue vidéo : Moby repère les vrais bons moments, les recadre en vertical, ajoute des sous-titres mot par mot et prépare titres, légendes et hashtags. Tu publies quand tu veux.",
+    "spark", btn("Vidéo", {cls: "sm ghost", icon: "back"}, () => go("fam:video"))));
+  const needs = needsBanner("clips_make"); root.appendChild(needs);
+  const iaBox = el("div", {class: "col hidden", style: "gap:10px"});
+  root.appendChild(iaBox);
+  const make = el("div", {class: "col", style: "gap:14px"}), jobBox = el("div", {class: "tasks"});
+  const head = el("div", {class: "col", style: "gap:12px"}), grid = el("div", {class: "clipgrid"});
+  let data = null, playing = null;
+
+  // ---------------------------------------------------------------- l'IA qui choisit les moments (conseillée)
+  async function checkIA() {
+    const all = await call("ia_state");
+    const r = all && all.find((x) => x.key === "reformat");
+    iaBox.textContent = "";
+    iaBox.classList.toggle("hidden", !r || r.installed);
+    if (!r || r.installed) return;
+    const busy = ST && ST.ia && (ST.ia.current === "reformat" || ST.ia.queue.includes("reformat"));
+    const ic = el("div", {class: "ticon", style: "background:var(--accent);width:40px;height:40px"}); ic.appendChild(icon("spark", 18));
+    iaBox.appendChild(el("div", {class: "needs"}, ic, el("div", {class: "grow"}, el("b", {text: "IA qui choisit les moments (conseillée)"}),
+      el("span", {text: "Elle lit ce qui se dit et garde les histoires, les blagues et les réactions qui tiennent seules. Sans elle, Moby choisit d'après le son et les mots."})),
+      busy ? el("span", {class: "pill run", text: "Installation…"}) : btn(`Installer (${r.size})`, {cls: "primary sm", icon: "download"}, async () => { await call("ia_install", ["reformat"]); poll(); setTimeout(checkIA, 600); })));
+  }
+
+  // ---------------------------------------------------------------- 1. créer des clips
+  const run = async () => {
+    if (!S.files.length) { toast("Ajoute d'abord une vidéo.", true); return; }
+    const r = await call("tool_start", "clips_make", S.files, S.o);
+    if (r && r.ok) { S.job = r.job; S.shown = null; S.files = []; drawMake(); poll(); } else if (r) toast(r.text, true);
+  };
+  function drawMake() {
+    make.textContent = "";
+    const bigI = el("div", {class: "big"}); bigI.appendChild(icon("plus", 28));
+    const drop = el("div", {class: "drop", tabindex: "0"}, bigI, el("div", null, el("h2", {text: "Glisse une ou plusieurs longues vidéos"}),
+      el("p", {class: "muted", style: "margin:4px 0 0", text: "Un live, un podcast, une discussion, un vlog, un film : chaque vidéo donne sa série de clips."})));
+    drop.addEventListener("click", async () => { const p = await call("tool_pick", "clips_make"); if (p && p.length) { for (const x of p) if (!S.files.includes(x)) S.files.push(x); drawMake(); } });
+    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); drop.click(); } });
+    make.appendChild(drop);
+    if (S.files.length) {
+      make.appendChild(el("div", {class: "col", style: "gap:6px"}, ...S.files.map((p, i) => el("div", {class: "row", style: "gap:8px"}, icon("video", 16),
+        el("span", {class: "grow", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap", text: p.split(/[\\/]/).pop()}),
+        btn("", {cls: "sm iconbtn ghost", icon: "cancel", title: "Retirer"}, () => { S.files.splice(i, 1); drawMake(); })))));
+    }
+    const o = S.o;
+    make.append(
+      field("Nombre de clips", seg([["auto", "Auto"], ["5", "5"], ["10", "10"], ["20", "20"], ["max", "Tous les bons"]], o.count, (v) => { o.count = v; })),
+      field("Durée d'un clip", seg([["auto", "Auto (15-60 s)"], ["court", "Courts"], ["moyen", "30-60 s"], ["long", "Longs (45-90 s)"]], o.length, (v) => { o.length = v; })),
+      toggle("Découper les longues histoires en plusieurs parties (Partie 1, 2…)", o.parts, (v) => { o.parts = v; }),
+      field("Cadrage", seg([["auto", "Auto"], ["face", "Suivre le visage"], ["blur", "Image entière, fond flou"], ["center", "Centré"]], o.layout, (v) => { o.layout = v; })),
+      field("Sous-titres", seg([["tiktok", "Mot en jaune"], ["vert", "Mot en vert"], ["karaoke", "Karaoké"], ["simple", "Simple"], ["none", "Aucun"]], o.subs, (v) => { o.subs = v; })),
+      toggle("Titre en haut pendant les 3 premières secondes", o.title_top, (v) => { o.title_top = v; }),
+      field("Langue parlée", select([["fr", "Français"], ["en", "Anglais"], ["es", "Espagnol"], ["de", "Allemand"], ["it", "Italien"], ["pt", "Portugais"], ["auto", "Détection auto"]], o.lang, (v) => { o.lang = v; })),
+      el("div", {class: "row"}, btn(S.files.length > 1 ? `Créer les clips (${S.files.length} vidéos)` : "Créer les clips", {cls: "primary", icon: "spark"}, run)),
+      el("p", {class: "muted small", style: "margin:0", text: "Les clips sont rangés dans un dossier « … - Clips » à côté de chaque vidéo, et ajoutés à la bibliothèque ci-dessous."}));
+  }
+
+  // ---------------------------------------------------------------- 2. bibliothèque
+  const fmtDate = (d) => { if (!d) return ""; const [day, h] = d.split(" "); const [y, m, j] = day.split("-"); return `${j}/${m}${h ? " " + h : ""}`; };
+  async function load() { data = await call("clips_list"); drawLib(); }
+  function stats() {
+    const c = data ? data.clips : [];
+    return {all: c.length, posted: c.filter((x) => x.posted).length, planned: c.filter((x) => !x.posted && x.date).length,
+      todo: c.filter((x) => !x.posted).length, today: c.filter((x) => !x.posted && x.date && x.date.slice(0, 10) <= data.today).length};
+  }
+  function drawLib() {
+    head.textContent = ""; grid.textContent = "";
+    if (!data) return;
+    const st = stats();
+    if (st.today) head.appendChild(el("div", {class: "needs"}, el("div", {class: "ticon", style: "background:#ff5c7a;width:40px;height:40px"}, icon("clock", 18)),
+      el("div", {class: "grow"}, el("b", {text: `${st.today} clip${st.today > 1 ? "s" : ""} à publier aujourd'hui`}),
+        el("span", {text: "Copie la légende, publie sur TikTok, puis coche « Publié »."})),
+      btn("Voir", {cls: "sm"}, () => { S.filter = "planned"; drawLib(); })));
+    head.appendChild(el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"},
+      seg([["todo", `À publier (${st.todo})`], ["planned", `Programmés (${st.planned})`], ["posted", `Publiés (${st.posted})`], ["all", `Tous (${st.all})`]], S.filter, (v) => { S.filter = v; drawLib(); }),
+      el("div", {class: "spacer"}),
+      btn("Calendrier (CSV)", {cls: "sm ghost", icon: "download", title: "Exporter le calendrier pour Excel"}, async () => { const p = await call("clips_export"); if (!p) toast("La bibliothèque est vide.", true); })));
+    head.appendChild(planCard());
+    let list = data.clips.slice();
+    if (S.filter === "todo") list = list.filter((c) => !c.posted);
+    else if (S.filter === "planned") list = list.filter((c) => !c.posted && c.date);
+    else if (S.filter === "posted") list = list.filter((c) => c.posted);
+    list.sort(S.filter === "planned" ? (a, b) => (a.date || "").localeCompare(b.date || "") : (a, b) => (b.created || "").localeCompare(a.created || "") || (a.t0 - b.t0));
+    if (!list.length) { grid.appendChild(el("p", {class: "muted", style: "margin:0", text: data.clips.length ? "Aucun clip ici." : "Pas encore de clip : glisse une longue vidéo au-dessus."})); return; }
+    for (const c of list) grid.appendChild(clipCard(c));
+  }
+  function planCard() {
+    const P = S.plan || (S.plan = {start: data.today, every: String((data.plan && data.plan.every) || 1), per_day: String((data.plan && data.plan.per_day) || 1),
+      hour: (data.plan && data.plan.hour) || "18:00", order: (data.plan && data.plan.order) || "smart"});
+    const d = el("input", {class: "input", type: "date", value: P.start, style: "width:170px"}); d.addEventListener("change", () => { P.start = d.value; });
+    const h = el("input", {class: "input", type: "time", value: P.hour, style: "width:120px"}); h.addEventListener("change", () => { P.hour = h.value; });
+    const go1 = async (replan) => {
+      const r = await call("clips_plan", P.start, Number(P.every), Number(P.per_day), P.hour, replan, P.order);
+      if (r) { data = r; toast(r.count ? `${r.count} clip${r.count > 1 ? "s" : ""} programmé${r.count > 1 ? "s" : ""}.` : "Rien à programmer : tous les clips ont déjà une date."); S.filter = "planned"; drawLib(); }
+    };
+    const box = el("details", {class: "card tight col", style: "gap:12px", open: !!S.planOpen}, el("summary", {style: "cursor:pointer;font-weight:700", text: "Calendrier de publication"}),
+      el("div", {class: "row", style: "gap:14px;flex-wrap:wrap;margin-top:12px"}, field("À partir du", d), field("Heure", h),
+        field("Rythme", seg([["1", "Chaque jour"], ["2", "Tous les 2 jours"], ["7", "Chaque semaine"]], P.every, (v) => { P.every = v; })),
+        field("Clips par jour", seg([["1", "1"], ["2", "2"], ["3", "3"]], P.per_day, (v) => { P.per_day = v; })),
+        field("Ordre", seg([["smart", "Meilleurs d'abord"], ["chrono", "Dans l'ordre"]], P.order, (v) => { P.order = v; }))),
+      el("p", {class: "muted small", style: "margin:0", text: "Les parties d'une même histoire se suivent toujours. Avec plusieurs clips par jour, ils sont espacés de 3 heures. Moby ne publie rien lui-même : il te rappelle ce qui est prévu."}),
+      el("div", {class: "row", style: "gap:8px;flex-wrap:wrap"}, btn("Programmer les clips sans date", {cls: "primary sm", icon: "check"}, () => go1(false)),
+        btn("Tout reprogrammer", {cls: "sm", title: "Redonne une date à tous les clips non publiés"}, () => go1(true)),
+        btn("Effacer le calendrier", {cls: "sm ghost", icon: "cancel"}, async () => { data = await call("clips_clear_plan"); drawLib(); })));
+    box.addEventListener("toggle", () => { S.planOpen = box.open; });
+    return box;
+  }
+  function clipCard(c) {
+    const card = el("div", {class: "card tight col clipcard" + (c.posted ? " posted" : ""), style: "gap:10px"});
+    const media = el("div", {class: "clipmedia"});
+    const showThumb = () => {
+      media.textContent = "";
+      if (c.thumb) media.appendChild(el("img", {src: c.thumb, alt: ""}));
+      const pb = el("button", {class: "clipplay", type: "button", title: "Lire"}); pb.appendChild(icon("play", 22));
+      pb.addEventListener("click", () => {
+        if (playing && playing !== showThumb) playing();
+        playing = showThumb;
+        media.textContent = "";
+        const v = el("video", {src: c.url, controls: true, autoplay: true, playsinline: true});
+        media.appendChild(v);
+      });
+      media.appendChild(pb);
+      media.appendChild(el("span", {class: "clipdur", text: Math.round(c.dur) + " s"}));
+    };
+    showThumb();
+    const save = (k, v) => call("clips_update", c.id, {[k]: v}).then((r) => { if (r) Object.assign(c, r); });
+    const title = el("input", {class: "input", value: c.title || "", placeholder: "Titre"});
+    title.addEventListener("change", () => save("title", title.value));
+    const desc = el("textarea", {class: "input", rows: 3, style: "height:auto;padding:10px 12px;resize:vertical", placeholder: "Légende"});
+    desc.value = c.desc || ""; desc.addEventListener("change", () => save("desc", desc.value));
+    const tags = el("input", {class: "input", value: (c.tags || []).join(" "), placeholder: "#hashtags"});
+    tags.addEventListener("change", () => save("tags", tags.value));
+    const date = el("input", {class: "input", type: "datetime-local", value: (c.date || "").replace(" ", "T"), style: "height:36px"});
+    date.addEventListener("change", () => save("date", date.value.replace("T", " ")).then(() => drawLib()));
+    const badges = el("div", {class: "row", style: "gap:6px;flex-wrap:wrap"},
+      c.parts > 1 ? el("span", {class: "pill wait", text: `Partie ${c.part}/${c.parts}`}) : null,
+      c.posted ? el("span", {class: "pill ok", text: "Publié" + (c.posted_at ? " le " + fmtDate(c.posted_at).split(" ")[0] : "")})
+        : c.date ? el("span", {class: "pill " + (c.date.slice(0, 10) <= data.today ? "bad" : "pause"), text: (c.date.slice(0, 10) <= data.today ? "À publier · " : "Prévu · ") + fmtDate(c.date)}) : null,
+      el("span", {class: "muted small", style: "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%", text: c.source_name}));
+    const postB = btn(c.posted ? "Publié" : "Marquer publié", {cls: "sm" + (c.posted ? "" : " primary"), icon: "check"}, async () => { await save("posted", !c.posted); drawLib(); });
+    card.append(media, badges, title, desc, tags, field("Date prévue", date),
+      el("div", {class: "row", style: "gap:6px;flex-wrap:wrap"},
+        btn("Copier la légende", {cls: "sm", icon: "copy"}, async () => { if (await call("clips_copy", c.id)) toast("Légende copiée : colle-la dans TikTok."); }),
+        postB,
+        btn("", {cls: "sm iconbtn ghost", icon: "folder", title: "Afficher le fichier"}, () => call("clips_reveal", c.id)),
+        btn("", {cls: "sm iconbtn ghost", icon: "trash", title: "Supprimer ce clip"}, async () => {
+          if (!confirmBox("Supprimer ce clip ? Le fichier vidéo est supprimé aussi.")) return;
+          await call("clips_remove", c.id, true); load();
+        })));
+    return card;
+  }
+
+  root.appendChild(el("div", {class: "grid2 toolgrid"}, el("div", {class: "card col", style: "gap:16px;align-self:start"}, el("h2", {text: "Créer des clips"}), make, jobBox),
+    el("div", {class: "card col", style: "gap:14px;align-self:start"}, el("h2", {text: "Comment ça marche"}),
+      el("p", {class: "muted", style: "margin:0", text: "1. Whisper écrit tout ce qui se dit, mot par mot. 2. L'IA lit la transcription et garde les moments qui tiennent seuls : une histoire, une blague, une réaction, une info qui surprend. Sans paroles, Moby suit le son et les changements de plan. 3. Chaque clip commence au début d'une phrase et s'arrête quand l'idée est finie ; une longue histoire devient Partie 1, Partie 2… 4. Recadrage en 9:16 qui suit le visage (ou image entière sur fond flou), sous-titres animés mot par mot, son au bon niveau pour TikTok. 5. Titre, légende et hashtags sont prêts : tu les copies au moment de publier."}))));
+  root.appendChild(el("div", {class: "card col", style: "gap:14px"}, el("h2", {text: "Bibliothèque des clips"}), head, grid));
+  drawMake(); load(); checkIA();
+  return {leave: () => {},
+    drop: async (p) => { const ok = await call("tool_filter", "clips_make", p); if (ok && ok.length) { for (const x of ok) if (!S.files.includes(x)) S.files.push(x); drawMake(); } else toast("Dépose une vidéo.", true); },
+    update: (st) => {
+      needs.refresh();
+      jobBox.textContent = "";
+      for (const x of st.tasks.filter((t) => t.tool === "clips_make" && !["done", "cancelled"].includes(t.state))) jobBox.appendChild(taskRow(x));
+      const cur = S.job && st.tasks.find((x) => x.job === S.job);
+      if (cur && cur.state !== S.shown && ["done", "error", "cancelled"].includes(cur.state)) { S.shown = cur.state; if (cur.state === "done") { toast(cur.status); load(); } }
+      if (st.tasks.some((t) => t.tool === "clips_make" && t.state === "done" && !(SAVED.clipsSeen || {})[t.job])) {
+        SAVED.clipsSeen = SAVED.clipsSeen || {};
+        for (const t of st.tasks) if (t.tool === "clips_make" && t.state === "done") SAVED.clipsSeen[t.job] = 1;
+        load();
+      }
     }};
 };
 
@@ -3548,6 +3725,7 @@ async function poll() {
       }
     }
     if (VIEW && VIEW.update) VIEW.update(st);
+    if (st.ia && st.ia.error && st.ia.error !== SAVED.iaErr) { SAVED.iaErr = st.ia.error; toast("Installation impossible — " + st.ia.error, true); }
     if (st.app_update.state === "ready" && SAVED.updState !== "ready") SAVED.hideUpdate = false;
     SAVED.updState = st.app_update.state;
     updateBanner(st.app_update);
