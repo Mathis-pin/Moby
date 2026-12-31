@@ -26,6 +26,7 @@ const NS = "http://www.w3.org/2000/svg";
 function svgEl(tag, attrs) { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v); return n; }
 const ICONS = {
   bookmark: "M6 3h12v18l-6-4.5L6 21z",
+  pen: "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
   home: "M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10",
   tasks: "M10 6h10M10 12h10M10 18h10M4 6l1.2 1.2L7.5 5M4 12l1.2 1.2 2.3-2.2M4 18l1.2 1.2 2.3-2.2",
   download: "M12 3v13M6 11l6 6 6-6M4 21h16",
@@ -154,6 +155,7 @@ const FAM = {
   audio:    ["#f2702a", "#db5f1c", "#fff0e5", "#b04a10", "#ffab7a"],
   image:    ["#0ea5bf", "#0b8ea5", "#dff6fa", "#0a6f82", "#6fdcef"],
   pdf:      ["#e5484d", "#cc3a3f", "#ffe8e9", "#b02a2f", "#ff9a9d"],
+  text:     ["#d9468f", "#c0357b", "#ffe6f2", "#a22663", "#ff94c6"],
   files:    ["#1fa971", "#178f5f", "#dff5ea", "#11704a", "#6fe0ad"],
   "3d":     ["#c98a0a", "#b07806", "#fff3d6", "#865a00", "#f5c451"],
   utils:    ["#64748b", "#556274", "#eef1f5", "#3e4a5c", "#b4c0d2"],
@@ -170,9 +172,9 @@ function famSoft(id) { const f = FAM[id] || FAM.download; return isDark() ? f[0]
 function famInk(id) { const f = FAM[id] || FAM.download; return isDark() ? f[4] : f[3]; }
 const PAGE_FAM = {download: "download", convert: "convert", upscale: "video"};
 function famIcon(id) { return ({download: "download", convert: "convert", video: "spark", audio: "audio", image: "image",
-  pdf: "pdf", files: "files", "3d": "3d", utils: "utils", library: "library"})[id] || "plus"; }
+  pdf: "pdf", text: "pen", files: "files", "3d": "3d", utils: "utils", library: "library"})[id] || "plus"; }
 const NAV_FAM = {download: "download", "fam:convert": "convert", "fam:video": "video", "fam:audio": "audio", "fam:image": "image",
-  "fam:pdf": "pdf", "fam:files": "files", "fam:3d": "3d", "fam:utils": "utils"};
+  "fam:pdf": "pdf", "fam:text": "text", "fam:files": "files", "fam:3d": "3d", "fam:utils": "utils"};
 
 /* ---------------------------------------------------------------- navigation */
 const NAV = [
@@ -180,7 +182,7 @@ const NAV = [
   ["-", "OUTILS"],
   ["download", "Télécharger", "download"], ["fam:convert", "Convertir", "convert"], ["fam:video", "Vidéo", "video"],
   ["fam:audio", "Audio", "audio"], ["fam:image", "Image", "image"], ["fam:pdf", "Documents et PDF", "pdf"],
-  ["fam:files", "Fichiers", "files"], ["fam:3d", "3D", "3d"], ["fam:utils", "Utilitaires", "utils"],
+  ["fam:text", "Texte", "pen"], ["fam:files", "Fichiers", "files"], ["fam:3d", "3D", "3d"], ["fam:utils", "Utilitaires", "utils"],
   ["-", ""],
   ["library", "Bibliothèque", "library"], ["settings", "Paramètres", "settings"],
 ];
@@ -207,8 +209,9 @@ function go(page, sub) {
   if (page === "tool:erase") page = "erase";
   else if (page.startsWith("tool:")) { arg = page.slice(5); page = "tool"; }
   else if (page.startsWith("fam:")) { arg = page.slice(4); page = "fam"; }
+  else if (page.startsWith("text:")) { arg = page.slice(5); page = "text"; }
   PAGE = page;
-  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils", vault: "utils", voice: "audio", voices: "audio", dictation: "audio", studio: "audio"};
+  const PFAM = {erase: "image", editor: "video", record: "video", capture: "utils", picker: "utils", watch: "utils", recipes: "utils", vault: "utils", voice: "audio", voices: "audio", dictation: "audio", studio: "audio", text: "text"};
   const fam = page === "tool" ? (TOOL[arg] || {}).family : page === "fam" ? arg : PFAM[page] || PAGE_FAM[page];
   setAccent(fam || "download");
   const navKey = page === "fam" ? "fam:" + arg : (page === "tool" || PFAM[page]) ? "fam:" + fam : page === "upscale" ? "fam:video" : page === "convert" ? "fam:convert" : page;
@@ -2456,6 +2459,238 @@ PAGES.voices = (root) => {
 };
 
 /* ---------------------------------------------------------------- Clips TikTok : meilleurs moments, bibliothèque, calendrier */
+/* ---------------------------------------------------------------- texte : corriger, reformuler, humaniser, résumer, détecter */
+const TEXT_MODES = {
+  correct: ["Correcteur", "Corrige l'orthographe, la grammaire, les accords et la ponctuation, sans changer ton style. Chaque correction est surlignée.", "check", "Corriger"],
+  rephrase: ["Reformuler", "Réécrit ton texte comme tu veux : plus clair, plus court, plus pro, plus simple ou plus percutant.", "retry", "Reformuler"],
+  humanize: ["Humaniser", "Réécrit un texte qui sent l'IA pour qu'il sonne naturel : phrases variées, plus de formules toutes faites ni de tirets longs.", "pen", "Humaniser"],
+  detect: ["Détecteur d'IA", "Estime si un texte a été écrit par une IA ou par une personne, et montre les passages les plus suspects.", "eye", "Analyser"],
+  translate: ["Traduire", "Traduit ton texte dans une autre langue en gardant le ton et la mise en forme, sans rien envoyer sur Internet.", "convert", "Traduire"],
+  summary: ["Résumer", "L'essentiel d'un long texte, en quelques phrases ou en points.", "tasks", "Résumer"],
+  mail: ["Écrire un mail", "Tape tes idées en vrac, Moby en fait un mail propre. Il peut aussi rédiger la réponse à un mail reçu.", "external", "Écrire le mail"],
+  points: ["Points clés", "Colle un compte rendu, des notes ou la transcription d'une réunion : Moby sort l'essentiel, les décisions, qui doit faire quoi et ce qui reste à régler.", "tasks", "Sortir les points clés"],
+  case: ["Casse et compteur", "Passe un texte en MAJUSCULES, en minuscules ou en Première Lettre en un clic, et vois tout de suite ses mots, ses caractères et son temps de lecture.", "info", ""],
+  clean: ["Nettoyer un texte de PDF", "Un texte copié d'un PDF arrive plein de retours à la ligne au milieu des phrases et de mots coupés : Moby remet tout d'aplomb, instantanément.", "clear", "Nettoyer"],
+};
+const TEXT_STYLES = {
+  rephrase: [["clair", "Plus clair"], ["court", "Plus court"], ["pro", "Plus pro"], ["simple", "Plus simple"], ["percutant", "Plus percutant"], ["long", "Plus développé"]],
+  humanize: [["naturel", "Naturel"], ["familier", "Familier"], ["pro", "Pro"]],
+  summary: [["court", "2-3 phrases"], ["moyen", "Un paragraphe"], ["points", "En points"]],
+};
+PAGES.text = (root, mode) => {
+  const S = SAVED.text || (SAVED.text = {mode: "correct", text: "", style: {}, last: null,
+    tr: {dst: "en", src: "auto", engine: BOOT.platform === "win" ? "llm" : "nllb"}, langs: null,
+    mail: {kind: "new", tone: "pro", tu: false, recv: ""}, clean: {headers: true}});
+  if (!S.mail) S.mail = {kind: "new", tone: "pro", tu: false, recv: ""};
+  if (!S.clean) S.clean = {headers: true};
+  if (mode && TEXT_MODES[mode]) S.mode = mode;
+  const M = () => TEXT_MODES[S.mode];
+  const head = el("div");
+  root.appendChild(head);
+  const needsWrap = el("div");
+  root.appendChild(needsWrap);
+  let needs = null, needsKey = "";
+  function drawNeeds() {
+    const k = S.mode === "clean" || S.mode === "case" ? "" : S.mode === "translate" && S.tr.engine === "nllb" ? "text_translate" : "text_tools";
+    if (k === needsKey) return;
+    needsKey = k; needsWrap.textContent = ""; needs = null;
+    if (!k) return;
+    needs = needsBanner(k, k === "text_tools" ? "Le modèle de texte qui fait tout le travail, sur ton PC : rien n'est envoyé sur Internet."
+      : "Le modèle de traduction, sur ton ordinateur : rien n'est envoyé sur Internet.");
+    needsWrap.appendChild(needs);
+  }
+  const TAB = {detect: "Détecteur d'IA", mail: "Mail", clean: "Nettoyer un PDF", case: "Casse et compteur"};
+  const tabs = seg(Object.keys(TEXT_MODES).map((k) => [k, TAB[k] || TEXT_MODES[k][0]]), S.mode, (v) => { S.mode = v; S.last = null; drawHead(); drawOpts(); drawRes(); drawNeeds(); }, {cls: "wide"});
+  const ta = el("textarea", {class: "input", rows: 14, placeholder: "Colle ou écris ton texte ici…", style: "width:100%;min-height:260px;resize:vertical;line-height:1.55"});
+  ta.value = S.text;
+  const count = el("span", {class: "muted", style: "font-size:13px"});
+  const recount = () => { const w = (ta.value.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []).length; count.textContent = w + (w > 1 ? " mots" : " mot") + " · " + ta.value.length + " caractères"; };
+  ta.addEventListener("input", () => { S.text = ta.value; recount(); if (S.mode === "case") drawRes(); });
+  recount();
+  const opts = el("div", {class: "col", style: "gap:10px"});
+  const goLbl = el("span"), go_ = btn("", {cls: "primary", icon: "spark"}, () => run());
+  go_.appendChild(goLbl);
+  const stopB = btn("Arrêter", {cls: "ghost hidden", icon: "stop"}, async () => { await call("text_cancel"); });
+  const status = el("div", {class: "row hidden", style: "gap:10px;align-items:center"});
+  const bar = el("div", {class: "bar", style: "flex:1"}, el("i"));
+  const stTxt = el("span", {class: "muted", style: "font-size:13px;white-space:nowrap"});
+  status.append(stTxt, bar);
+  const left = el("div", {class: "card col", style: "gap:12px;align-self:start"},
+    el("div", {class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:wrap"}, count,
+      el("div", {class: "row", style: "gap:6px"},
+        btn("Coller", {cls: "sm ghost", icon: "paste"}, async () => { const t = await call("clipboard_paste"); if (t) { ta.value = t; S.text = t; recount(); } }),
+        btn("Effacer", {cls: "sm ghost", icon: "clear"}, () => { ta.value = ""; S.text = ""; S.last = null; recount(); drawRes(); }))),
+    ta, opts, el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"}, go_, stopB), status);
+  const right = el("div", {class: "card col", style: "gap:12px;align-self:start;min-height:200px"});
+  root.appendChild(el("div", {class: "col", style: "gap:14px"}, tabs, el("div", {class: "grid2 toolgrid"}, left, right)));
+
+  function drawHead() {
+    head.textContent = "";
+    head.appendChild(pageHead("text", M()[0], M()[1], M()[2], btn("Texte", {cls: "sm ghost", icon: "back"}, () => go("fam:text"))));
+    tabs.setValue(S.mode);
+    goLbl.textContent = M()[3];
+    go_.classList.toggle("hidden", !M()[3]);
+  }
+  function drawOpts() {
+    opts.textContent = "";
+    const st = TEXT_STYLES[S.mode];
+    if (st) opts.appendChild(field(S.mode === "summary" ? "Longueur" : S.mode === "humanize" ? "Ton" : "Comment", seg(st, S.style[S.mode] || st[0][0], (v) => { S.style[S.mode] = v; })));
+    if (S.mode === "detect") opts.appendChild(el("p", {class: "muted", style: "margin:0;font-size:13px"}, "Il faut au moins 60 mots ; à partir de 150, c'est bien plus fiable."));
+    ta.placeholder = S.mode === "mail" ? (S.mail.kind === "reply" ? "Ce que tu veux répondre, en vrac : « ok pour jeudi, prix 45 € pièce, livraison sous 10 jours »…"
+      : "Tes idées en vrac : « relancer Paul devis 3D, il a pas répondu depuis lundi, dispo pour un appel jeudi »…")
+      : S.mode === "points" ? "Colle le compte rendu, les notes ou la transcription de la réunion…"
+      : S.mode === "clean" ? "Colle le texte copié depuis le PDF…" : "Colle ou écris ton texte ici…";
+    if (S.mode === "mail") {
+      const recv = el("textarea", {class: "input", rows: 7, placeholder: "Colle ici le mail auquel tu réponds…", style: "width:100%;min-height:150px;resize:vertical;line-height:1.5"});
+      recv.value = S.mail.recv || "";
+      recv.addEventListener("input", () => { S.mail.recv = recv.value; });
+      opts.append(
+        field("Type", seg([["new", "Nouveau mail"], ["reply", "Répondre à un mail"]], S.mail.kind, (v) => { S.mail.kind = v; drawOpts(); })),
+        S.mail.kind === "reply" ? field("Le mail reçu", recv) : null,
+        el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"},
+          field("Ton", seg([["pro", "Pro"], ["cordial", "Cordial"], ["amical", "Amical"], ["court", "Très court"]], S.mail.tone, (v) => { S.mail.tone = v; })),
+          field("Destinataire", seg([["vous", "Vouvoyer"], ["tu", "Tutoyer"]], S.mail.tu ? "tu" : "vous", (v) => { S.mail.tu = v === "tu"; }))));
+    }
+    if (S.mode === "case") {
+      const put = (t) => { ta.value = t; S.text = t; recount(); drawRes(); };
+      const sent = (t) => t.toLocaleLowerCase("fr").replace(/(^\s*|[.!?…]\s+|\n\s*)(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase("fr"));
+      const title = (t) => t.toLocaleLowerCase("fr").replace(/(^|[\s\-«"(\/])(\p{L})/gu, (m, a, b) => a + b.toLocaleUpperCase("fr"));
+      const swap = (t) => [...t].map((c) => c === c.toLocaleUpperCase("fr") ? c.toLocaleLowerCase("fr") : c.toLocaleUpperCase("fr")).join("");
+      const B = (label, fn) => btn(label, {cls: "sm"}, () => { if (!ta.value) { toast("Colle ou écris un texte d'abord.", true); return; } put(fn(ta.value)); });
+      opts.append(field("Changer la casse", el("div", {class: "row", style: "gap:6px;flex-wrap:wrap"},
+        B("MAJUSCULES", (t) => t.toLocaleUpperCase("fr")), B("minuscules", (t) => t.toLocaleLowerCase("fr")),
+        B("Début de phrase", sent), B("Chaque Mot En Majuscule", title), B("iNVERSER", swap),
+        B("Sans accents", (t) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").normalize("NFC")))),
+        el("p", {class: "muted", style: "margin:0;font-size:13px"}, "Le texte est changé directement dans la case. « Début de phrase » remet aussi les noms propres en minuscules : relis-les."));
+    }
+    if (S.mode === "clean") opts.appendChild(toggle("Enlever les numéros de page et les en-têtes répétés", S.clean.headers, (v) => { S.clean.headers = v; }));
+    if (S.mode === "translate") {
+      const L = S.langs || [];
+      opts.append(
+        el("div", {class: "row", style: "gap:10px;flex-wrap:wrap"},
+          field("Traduire en", select(L, S.tr.dst, (v) => { S.tr.dst = v; })),
+          field("Langue du texte", select([["auto", "Reconnaître toute seule"]].concat(L), S.tr.src, (v) => { S.tr.src = v; }))),
+        field("Moteur", seg((BOOT.platform === "win" ? [["llm", "Naturel (modèle de texte)"]] : []).concat([["nllb", "Rapide (NLLB)"]]), S.tr.engine,
+          (v) => { S.tr.engine = v; drawNeeds(); })));
+    }
+  }
+  const copyBtn = (t) => btn("Copier", {cls: "sm", icon: "copy"}, async () => { await call("text_copy", t); toast("Copié."); });
+  const useBtn = (t) => btn("Remplacer mon texte", {cls: "sm ghost", icon: "undo"}, () => { ta.value = t; S.text = t; recount(); toast("C'est ton nouveau texte."); });
+  function drawCase() {
+    const t = ta.value, words = (t.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []).length;
+    const sentences = (t.match(/[^.!?…\n]+[.!?…]+|[^.!?…\n]+$/gm) || []).filter((s) => /[\p{L}\p{N}]/u.test(s)).length;
+    const paras = t.split(/\n\s*\n/).filter((p) => p.trim()).length;
+    const dur = (n, wpm) => { const s = Math.round(n / wpm * 60); return s < 60 ? s + " s" : Math.floor(s / 60) + " min " + String(s % 60).padStart(2, "0") + " s"; };
+    const rows = [["Mots", words], ["Caractères", t.length], ["Caractères sans espaces", t.replace(/\s/g, "").length], ["Phrases", sentences],
+      ["Paragraphes", paras], ["Temps de lecture", dur(words, 230)], ["Temps pour le dire à voix haute", dur(words, 150)],
+      ["Mots par phrase (moyenne)", sentences ? Math.round(words / sentences * 10) / 10 : 0]];
+    const grid = el("div", {class: "statgrid"});
+    for (const [k, v] of rows) grid.appendChild(el("div", {class: "stat"}, el("b", {text: String(v)}), el("span", {text: k})));
+    right.appendChild(el("b", {text: "Ton texte en chiffres"}));
+    right.appendChild(grid);
+    const lim = [["SMS", 160], ["Post X (Twitter)", 280], ["Légende TikTok", 2200], ["Légende Instagram", 2200], ["Méta-description web", 155]];
+    right.appendChild(el("div", {class: "col", style: "gap:4px;font-size:13px"}, el("span", {class: "muted", text: "Limites courantes :"}),
+      ...lim.map(([k, n]) => el("span", {text: `${t.length <= n ? "✓" : "✗"} ${k} : ${t.length} / ${n}`, style: t.length <= n ? "" : "color:#c22a49"}))));
+  }
+  function drawRes() {
+    right.textContent = "";
+    if (S.mode === "case") return drawCase();
+    const r = S.last && S.last.mode === S.mode ? S.last.result : null;
+    if (!r) {
+      right.appendChild(el("div", {class: "col", style: "gap:8px;align-items:center;justify-content:center;flex:1;text-align:center;padding:30px 10px"},
+        el("b", {text: "Le résultat s'affichera ici"}),
+        el("span", {class: "muted", text: "Tout se passe sur ton ordinateur, même sans Internet."})));
+      return;
+    }
+    if (S.mode === "detect") return drawDetect(r);
+    const box = el("div", {class: "textres", style: "white-space:pre-wrap;line-height:1.6"});
+    if (S.mode === "correct") {
+      for (const [k, t] of r.segs) box.appendChild(k === "=" ? document.createTextNode(t) : el(k === "-" ? "del" : "ins", {text: t}));
+      right.appendChild(el("div", {class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:wrap"},
+        el("b", {text: r.changes ? r.changes + (r.changes > 1 ? " corrections" : " correction") : "Aucune faute trouvée"}),
+        el("div", {class: "row", style: "gap:6px"}, copyBtn(r.text), useBtn(r.text))));
+    } else if (S.mode === "mail") {
+      if (r.subject) right.appendChild(el("div", {class: "row", style: "gap:8px;align-items:center;flex-wrap:wrap"},
+        el("span", {class: "muted", text: "Objet :"}), el("b", {style: "flex:1", text: r.subject}),
+        btn("Copier l'objet", {cls: "sm ghost", icon: "copy"}, async () => { await call("text_copy", r.subject); toast("Objet copié."); })));
+      right.appendChild(el("div", {class: "row", style: "gap:6px;flex-wrap:wrap"},
+        btn("Copier le mail", {cls: "sm", icon: "copy"}, async () => { await call("text_copy", r.body); toast("Mail copié."); }),
+        btn("Ouvrir dans ma messagerie", {cls: "sm ghost", icon: "external"}, () => call("text_mailto", r.subject, r.body)),
+        btn("Autre version", {cls: "sm ghost", icon: "retry"}, () => run({again: true}))));
+      box.textContent = r.body;
+    } else {
+      box.textContent = r.text;
+      const info = S.mode === "clean" && r.stats ? `${r.stats.joined + r.stats.hyphens} retours à la ligne et ${r.stats.hyphens} mots coupés réparés`
+        + (r.stats.removed ? `, ${r.stats.removed} lignes de page retirées` : "") : r.words + " mots";
+      right.appendChild(el("div", {class: "row", style: "justify-content:space-between;gap:8px;flex-wrap:wrap"},
+        el("b", {text: info}),
+        el("div", {class: "row", style: "gap:6px"}, copyBtn(r.text), useBtn(r.text),
+          S.mode === "rephrase" || S.mode === "humanize" ? btn("Autre version", {cls: "sm ghost", icon: "retry"}, () => run({again: true})) : null,
+          S.mode === "humanize" ? btn("Vérifier avec le détecteur", {cls: "sm ghost", icon: "eye"}, () => { ta.value = r.text; S.text = r.text; recount(); S.mode = "detect"; S.last = null; drawHead(); drawOpts(); drawRes(); run(); }) : null)));
+    }
+    right.appendChild(box);
+  }
+  function drawDetect(r) {
+    const col = r.score >= 75 ? "#e5484d" : r.score >= 55 ? "#f2702a" : r.score >= 35 ? "#c98a0a" : "#1fa971";
+    const gauge = el("div", {class: "aigauge"}, el("i", {style: `width:${r.score}%;background:${col}`}));
+    right.appendChild(el("div", {class: "col", style: "gap:8px"},
+      el("div", {class: "row", style: "gap:14px;align-items:baseline"}, el("b", {style: `font-size:34px;color:${col}`, text: r.score + " %"}), el("b", {text: r.verdict})),
+      gauge,
+      el("span", {class: "muted", style: "font-size:13px", text: "Probabilité estimée que le texte vienne d'une IA."})));
+    const box = el("div", {class: "textres", style: "white-space:pre-wrap;line-height:1.7"});
+    const src = S.last.text;
+    let pos = 0;
+    for (const [a, b, sc] of r.marks) {
+      if (a > pos) box.appendChild(document.createTextNode(src.slice(pos, a)));
+      const s = el("span", {text: src.slice(a, b), title: "Ressemble à de l'IA : " + sc + " %"});
+      if (sc >= 70) s.className = "ai-hi"; else if (sc >= 50) s.className = "ai-mid";
+      box.appendChild(s);
+      pos = b;
+    }
+    if (pos < src.length) box.appendChild(document.createTextNode(src.slice(pos)));
+    right.appendChild(el("div", {class: "row", style: "gap:12px;font-size:12px;flex-wrap:wrap"},
+      el("span", null, el("span", {class: "ai-hi", text: "  très IA  "})), el("span", null, el("span", {class: "ai-mid", text: "  un peu IA  "})), el("span", {class: "muted", text: "le reste : plutôt humain"})));
+    right.appendChild(box);
+    const det = el("details", null, el("summary", {style: "cursor:pointer;font-weight:600", text: "Détails de l'analyse"}),
+      el("ul", {style: "margin:8px 0 0;padding-left:18px;line-height:1.7;font-size:13.5px"},
+        el("li", {text: `Prévisibilité du texte : ${r.ppl} (une IA écrit souvent sous 5 ; une personne plutôt au-dessus de 10).`}),
+        el("li", {text: `Variété des phrases : ${r.burst} (une personne varie plus : souvent au-dessus de 0,5).`}),
+        el("li", {text: r.tics.length ? `Formules typiques des IA : ${r.tics.map(([t, n]) => `« ${t} »${n > 1 ? " ×" + n : ""}`).join(", ")}.` : "Aucune formule typique des IA repérée."})));
+    right.appendChild(det);
+    right.appendChild(el("p", {class: "muted", style: "margin:0;font-size:12.5px"},
+      "Aucun détecteur n'est fiable à 100 % : un texte très formel ou passé au correcteur peut sembler « IA », et un texte d'IA bien retravaillé peut passer. Sers-t'en comme indice, jamais comme preuve contre quelqu'un."));
+    if (r.score >= 35) right.appendChild(el("div", {class: "row", style: "gap:6px"},
+      btn("Humaniser ce texte", {cls: "sm", icon: "pen"}, () => { S.mode = "humanize"; S.last = null; drawHead(); drawOpts(); drawRes(); run(); })));
+  }
+  let timer = null;
+  async function run(extra) {
+    const text = ta.value.trim();
+    if (!text) { toast("Colle ou écris un texte d'abord.", true); return; }
+    const more = S.mode === "translate" ? S.tr : S.mode === "mail" ? S.mail : S.mode === "clean" ? S.clean : {};
+    const r = await call("text_start", S.mode, text, Object.assign({style: S.style[S.mode] || ""}, more, extra || {}));
+    if (!r || r.error) { toast((r && r.error) || "Impossible de démarrer.", true); return; }
+    S.pending = {mode: S.mode, text};
+    poll();
+  }
+  async function poll() {
+    clearTimeout(timer);
+    const st = await call("text_state");
+    if (!st) return;
+    const busy = st.state === "running";
+    go_.disabled = busy; stopB.classList.toggle("hidden", !busy); status.classList.toggle("hidden", !busy);
+    stTxt.textContent = st.status || "…"; bar.firstChild.style.width = Math.max(4, st.progress) + "%";
+    if (busy) { timer = setTimeout(poll, 400); return; }
+    if (st.state === "done" && S.pending && st.mode === S.pending.mode) {
+      S.last = {mode: st.mode, text: S.pending.text, result: st.result}; S.pending = null;
+      if (st.mode === S.mode) drawRes();
+    } else if (st.state === "error" && S.pending) { toast(st.error, true); S.pending = null; }
+    else if (st.state === "cancelled") S.pending = null;
+  }
+  drawHead(); drawOpts(); drawRes(); drawNeeds(); poll();
+  if (!S.langs) call("text_langs").then((l) => { S.langs = l || []; if (S.mode === "translate") drawOpts(); });
+  return {update: () => needs && needs.refresh(), leave: () => clearTimeout(timer)};
+};
+
 PAGES.clips = (root) => {
   const S = SAVED.clips || (SAVED.clips = {files: [], o: {count: "auto", length: "auto", parts: true, layout: "auto", subs: "tiktok", title_top: false, lang: "fr"},
     job: null, shown: null, filter: "todo", plan: null});

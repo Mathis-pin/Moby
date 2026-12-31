@@ -36,6 +36,7 @@ import son as SON  # (mastering, mixage)
 import studio as STU  # (Studio : mix et master réglables à l'oreille, en direct)
 import sounddesign as SD  # (sound design d'une vidéo par l'IA)
 import clips as CL  # (clips TikTok : meilleurs moments d'une longue vidéo, bibliothèque, calendrier)
+import texte as TX  # (outils d'écriture : corriger, reformuler, humaniser, résumer, détecter l'IA)
 import dictee as DIC  # (dictée partout)
 import voix as VX  # (voix off IA, clonage, voix → voix)
 
@@ -133,6 +134,17 @@ CATALOG = [
         ("Imposition", "livret, planches, repères de coupe", "tool:impose"),
         ("Comparer deux PDF", "différences surlignées (BAT)", "tool:pdf_compare"),
         ("Scan → PDF cherchable", "texte reconnu par-dessus le scan", "tool:pdf_ocr")]},
+    {"id": "text", "name": "Texte", "color": "#e0569b", "tools": [
+        ("Correcteur", "orthographe, grammaire, accords", "text:correct"),
+        ("Reformuler", "plus clair, plus court, plus pro…", "text:rephrase"),
+        ("Humaniser", "un texte d'IA qui sonne naturel", "text:humanize"),
+        ("Détecteur d'IA", "écrit par une IA ou par une personne ?", "text:detect"),
+        ("Traduire", "dans 18 langues, sur ton ordinateur", "text:translate"),
+        ("Résumer", "l'essentiel d'un long texte", "text:summary"),
+        ("Écrire un mail", "à partir de notes en vrac, ou répondre", "text:mail"),
+        ("Points clés", "décisions et tâches d'une réunion", "text:points"),
+        ("Nettoyer un texte de PDF", "retours à la ligne, mots coupés", "text:clean"),
+        ("Casse et compteur", "MAJUSCULES, minuscules, mots, temps de lecture", "text:case")]},
     {"id": "files", "name": "Fichiers", "color": "#2eb87e", "tools": [
         ("Archives", "ZIP, 7z, créer, extraire, mot de passe", "tool:archive"),
         ("Polices", "aperçu, installer, alléger", "tool:fonts"),
@@ -2482,6 +2494,34 @@ def clips_copy(cid):
     return clipboard_set(CL.caption(c)) if c else False
 
 
+def text_start(mode, text, opts=None):
+    return TX.JOB.start(_txt(mode, 20), text if isinstance(text, str) else "", opts if isinstance(opts, dict) else {})
+
+
+def text_state():
+    return TX.JOB.snapshot()
+
+
+def text_mailto(subject, body):
+    import urllib.parse
+    q = urllib.parse.urlencode({"subject": _txt(subject, 300), "body": _txt(body, 6000)}, quote_via=urllib.parse.quote)
+    webbrowser.open("mailto:?" + q)
+    return True
+
+
+def text_langs():
+    return TX.LANGS
+
+
+def text_cancel():
+    TX.JOB.cancel = True
+    return True
+
+
+def text_copy(text):
+    return clipboard_set(text if isinstance(text, str) else "")
+
+
 def clips_reveal(cid):
     c = next((x for x in CL.library()["clips"] if x["id"] == _txt(cid, 40)), None)
     if c and os.path.isfile(c["path"]):
@@ -3262,7 +3302,8 @@ API = [boot, state, js_error, tool_spec, upscale_probe, file_info, tool_remember
        studio_presets, studio_preset_save, studio_preset_delete, studio_preset_export, studio_preset_import,
        sd_models, sd_pick, sd_open, sd_state, sd_set, sd_start, sd_stop, sd_save, sd_studio, sd_vocab, sd_close, sd_reset,
        studio_reset, studio_forget, rec_delete, studio_ref_pick,
-       clips_list, clips_update, clips_remove, clips_plan, clips_clear_plan, clips_copy, clips_reveal, clips_export]
+       clips_list, clips_update, clips_remove, clips_plan, clips_clear_plan, clips_copy, clips_reveal, clips_export,
+       text_start, text_state, text_cancel, text_copy, text_langs, text_mailto]
 
 
 # --------------------------------------------------------------------------
