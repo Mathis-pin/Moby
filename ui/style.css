@@ -277,7 +277,7 @@ h1{background:none}
 .tbl th{position:sticky;top:0;background:var(--soft2);text-align:left;font-weight:700;padding:8px 10px;white-space:nowrap}
 .tbl td{padding:7px 10px;border-top:1px solid var(--line);max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}
 .tbl tr:nth-child(even) td{background:color-mix(in srgb,var(--soft) 60%,transparent)}
-textarea.input{font-family:inherit}
+textarea.input{font-family:inherit;height:auto;padding:12px 14px;line-height:1.55}
 
 /* ---- thème sombre */
 html[data-theme=dark]{
