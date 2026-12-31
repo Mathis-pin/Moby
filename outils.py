@@ -41,7 +41,7 @@ except Exception:
     HAS_PIL = False
 
 APP_NAME = "Moby"
-APP_VERSION = "1.11.0"
+APP_VERSION = "1.11.1"
 
 # --------------------------------------------------------------------------
 # Chemins
@@ -2747,6 +2747,17 @@ def clean_dll_dir():
             ctypes.windll.kernel32.SetDllDirectoryW(getattr(sys, "_MEIPASS", None))
 
 
+def python_works(py):
+    """Le Python installé par uv démarre-t-il ?"""
+    if not py or not os.path.isfile(py):
+        return False
+    try:
+        rc, out = py_run([py, "-c", "print('ok')"], 60)
+        return rc == 0 and "ok" in out
+    except Exception:
+        return False
+
+
 def py_run(cmd, timeout=600):
     """Lance un autre Python (ou uv) et renvoie (code de retour, sortie)."""
     with clean_dll_dir():
@@ -2981,8 +2992,14 @@ class EngineInstaller:
         # 2. Python 3.12 autonome, dans le dossier (pas de venv : le dossier reste déplaçable)
         py = bundled_python()
         if not py:
-            self._run_cmd([uv, "python", "install", "3.12", "--no-bin", "--no-registry"], 2, 5,
-                          "Installation de Python", env)
+            try:
+                self._run_cmd([uv, "python", "install", "3.12", "--no-bin", "--no-registry"], 2, 5,
+                              "Installation de Python", env)
+            except RuntimeError:
+                # Python est bien là, seul son raccourci « 3.12 » n'a pas pu être créé (dossier où Windows refuse
+                # les jonctions) : on s'en passe
+                if self.cancel or not python_works(bundled_python()):
+                    raise
             py = bundled_python()
             if not py:
                 raise RuntimeError("Python n'a pas pu être installé.")

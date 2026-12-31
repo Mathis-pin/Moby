@@ -97,8 +97,11 @@ def _fetch(inst, url, dest, size, sha, span, label):
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
     a, b = span
-    for attempt in range(6):
+    fails, last = 0, -1
+    while True:
         have = os.path.getsize(part) if os.path.isfile(part) else 0
+        if have > last:                     # ça avance : les coupures précédentes ne comptent plus
+            fails, last = 0, have
         if have > size:
             os.remove(part)
             have = 0
@@ -130,9 +133,15 @@ def _fetch(inst, url, dest, size, sha, span, label):
         except RuntimeError:
             raise
         except Exception as e:
-            if attempt == 5:
+            # connexion coupée par le serveur ou la box (fréquent sur les gros fichiers) : on reprend tout seul
+            fails += 1
+            if fails > 8:
                 raise RuntimeError(f"téléchargement interrompu ({e}). Relance : il reprendra où il en était")
-            time.sleep(2 + 3 * attempt)
+            inst.status, inst.speed = f"{label} : connexion coupée, reprise dans quelques secondes…", ""
+            for _ in range(min(30, 3 * fails)):
+                if inst.cancel:
+                    raise RuntimeError("annulé")
+                time.sleep(1)
     inst.status, inst.speed = f"Vérification : {label.lower()}…", ""
     if O.sha256_file(part) != sha:
         os.remove(part)
@@ -236,7 +245,13 @@ def install_engine(inst, _tmp):
             shutil.rmtree(os.path.join(ENGINE_DIR, "_uv"), ignore_errors=True)
             os.remove(arch)
     if not engine_python():
-        _cmd(inst, [uv, "python", "install", "3.12", "--no-bin", "--no-registry"], (2, 5), "Installation de Python", env)
+        try:
+            _cmd(inst, [uv, "python", "install", "3.12", "--no-bin", "--no-registry"], (2, 5), "Installation de Python", env)
+        except RuntimeError as e:
+            # uv a bien installé Python mais n'a pas pu créer son raccourci « 3.12 » (Windows refuse la jonction
+            # dans ce dossier : « point de montage non approuvé ») : le raccourci ne sert à rien ici, on continue
+            if "annulé" in str(e) or not O.python_works(engine_python()):
+                raise
     py = engine_python()
     if not py:
         raise RuntimeError("Python n'a pas pu être installé")
